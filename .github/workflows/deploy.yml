@@ -4,10 +4,16 @@ name: Deploy to BTP on release
 # pushes, do NOT trigger this workflow — only the explicit "Publish"
 # action on a Release. That gives a human a deliberate gate before any
 # production push.
+#
+# There is deliberately no workflow_dispatch: it would run this identical
+# job, so "check the pipeline" and "push this ref over the live app"
+# would be the same click, from any branch. The PR workflows and the
+# `gate` job below cover "does the pipeline work". Roll back by re-running
+# the old release's run, or with a new patch release (README §"Release
+# and rollback").
 on:
   release:
     types: [published]
-  workflow_dispatch: # manual trigger for smoke-testing the pipeline and for rollback (--ref vPREVIOUS)
 
 concurrency:
   group: deploy
@@ -34,8 +40,8 @@ jobs:
     env:
       GOTOOLCHAIN: go1.27.0
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: 1.27.x
 
@@ -48,7 +54,7 @@ jobs:
         run: go test ./... -race
 
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
 
@@ -59,31 +65,27 @@ jobs:
     name: deploy to CF
     needs: gate
     runs-on: ubuntu-latest
-    # CF_USER / CF_PASSWORD must exist as repository secrets.
-    # CF_USER is the email address of a SAP ID Service account; CF_PASSWORD
-    # is that account's SAP ID password. A personal P-user (accounts.sap.com)
-    # works and is the simplest starting point — it authenticates
-    # non-interactively because it lives in the SAP ID Service, not behind
-    # corporate SSO. For production use a dedicated technical user instead
-    # (one account per pipeline, revocable without affecting a real person).
-    # See README §"Continuous deployment" for the full setup guide.
+    # CF_USER / CF_PASSWORD must exist as repository secrets: a dedicated
+    # technical SAP ID Service user, never a person's account (a personal
+    # account breaks every release when that person leaves or changes the
+    # password, and attributes deploys to a person). See README §"Which
+    # CF identity to use".
     # If either secret is missing, `cf auth` fails loudly here instead of
     # silently pushing with empty credentials.
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # full history: build-info.sh needs origin/<default branch> to name the branch of a tag checkout
           fetch-depth: 0
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: 1.27.x
 
       - name: Cross-compile static Linux/amd64 binary
         env:
-          # release: the tag. workflow_dispatch from a tag ref (rollback, README §"Release and rollback"):
-          # that tag. Otherwise empty and build-info.sh falls back to git describe.
-          TAG: ${{ github.event.release.tag_name || (github.ref_type == 'tag' && github.ref_name) || '' }}
+          # The release's tag; a re-run of an old release's run (rollback) carries that old tag.
+          TAG: ${{ github.event.release.tag_name }}
           # build-info.sh names a tag checkout after the default branch (no origin/HEAD after checkout)
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         # CGO_ENABLED=0 avoids a C toolchain dependency on the runner
@@ -108,11 +110,21 @@ jobs:
           file bin/server
           ls -lh bin/server
 
-      - name: Install Cloud Foundry CLI v8
+      # Exact version, checked against a committed SHA-256: this job holds
+      # the CF password, so it is the job where a swapped download matters.
+      # Bump CF_CLI_VERSION and .github/cf-cli.sha256 together, in one
+      # commit: the checksum file names the archive by version, so a bump
+      # of one without the other fails here. To get the new checksum:
+      #   curl -sSfLO https://github.com/cloudfoundry/cli/releases/download/v<ver>/cf8-cli_<ver>_linux_x86-64.tgz
+      #   sha256sum cf8-cli_<ver>_linux_x86-64.tgz > .github/cf-cli.sha256
+      - name: Install Cloud Foundry CLI (pinned, checksum-verified)
+        env:
+          CF_CLI_VERSION: 8.19.0
         run: |
-          curl -sSfL "https://packages.cloudfoundry.org/stable?release=linux64-binary&version=v8&source=github" \
-            -o cf8.tgz
-          tar -xzf cf8.tgz cf8
+          archive="cf8-cli_${CF_CLI_VERSION}_linux_x86-64.tgz"
+          curl -sSfL "https://github.com/cloudfoundry/cli/releases/download/v${CF_CLI_VERSION}/${archive}" -o "$archive"
+          sha256sum -c .github/cf-cli.sha256
+          tar -xzf "$archive" cf8
           sudo install -m 0755 cf8 /usr/local/bin/cf
           cf --version
 
@@ -150,7 +162,7 @@ jobs:
       # targets the backend host (README §"Do you need the approuter?").
       - name: Smoke test — /healthz + /version
         env:
-          TAG: ${{ github.event.release.tag_name || (github.ref_type == 'tag' && github.ref_name) || '' }}
+          TAG: ${{ github.event.release.tag_name }}
         run: |
           base="https://${BACKEND_HOST}-web.${DOMAIN}"
           echo "GET $base/healthz (expect 200 ok)"
@@ -168,6 +180,25 @@ jobs:
             echo "$version_body" | grep -Fq "\"version\":\"$TAG\"" || { echo "::error::/version does not report release tag $TAG"; exit 1; }
           fi
           echo "::notice::Deploy green — /healthz and /version both passed"
+
+      # Report-only: does the deployed app reach SAP? /healthz and /version
+      # prove the binary runs, not that the destination, the Cloud
+      # Connector or the technical user's logon work. Exactly ONE call, no
+      # --retry and no loop: with a wrong destination password every call
+      # that reaches SAP is a failed logon towards the technical user's
+      # lock (README §"Protect the SAP technical user: the logon breaker").
+      # It never fails the run: the app is deployed either way, and a red
+      # run would invite a re-run, which is one more call.
+      - name: Readiness — /readyz once (report only, never fails)
+        run: |
+          base="https://${BACKEND_HOST}-web.${DOMAIN}"
+          code=$(curl -sS -o readyz.json -w '%{http_code}' --max-time 30 "$base/readyz") || code="no answer"
+          body=$(head -c 200 readyz.json 2>/dev/null || true)
+          if [ "$code" = "200" ]; then
+            echo "::notice::/readyz 200 $body — the app reaches SAP"
+          else
+            echo "::warning::/readyz answered $code $body — the app is deployed but does not reach SAP. Check 'cf logs <app> --recent' before calling it again; do not re-run this workflow to retry."
+          fi
 
       - name: cf logout (always)
         if: always()
