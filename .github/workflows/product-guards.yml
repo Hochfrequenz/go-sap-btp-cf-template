@@ -246,7 +246,7 @@ jobs:
           # its logged-only last argument (errors.New(err.Error())). Pass
           # the error itself there.
           #
-          # THE ONE EXCEPTION is a go-playground/validator message from
+          # THE ONE EXCEPTION to the .Error() rule is a go-playground/validator message from
           # ShouldBindJSON, which describes the client's own input (README
           # §"Return errors with a stable envelope"). It is allowed only on
           # a line that ends with the marker comment
@@ -259,8 +259,9 @@ jobs:
           DEF='(?(DEFINE)(?<str>"(?:[^"\\\n]|\\.)*"|`[^`]*`)(?<par>\((?:[^()"`]|(?&str)|(?&par))*\))(?<brc>\{(?:[^{}"`]|(?&str)|(?&brc))*\})(?<arg>(?:[^,(){}"`]|(?&str)|(?&par)|(?&brc))+))'
 
           # 1. A hand-rolled envelope: an "error" key at the top level of a
-          #    gin.H or map[string]<anything> literal.
-          P_ENVELOPE="${DEF}"'(?:gin\.H|map\[string\](?:interface\{\}|\w+))\{(?:[^{}"`]|(?&str)|(?&brc))*?"error"\s*:'
+          #    gin.H or map[string]T literal (T: any, interface{}, a named,
+          #    pointer, slice or qualified type).
+          P_ENVELOPE="${DEF}"'(?:gin\.H|map\[string\]\s*(?:interface\{\}|[\w.*\[\]]+))\{(?:[^{}"`]|(?&str)|(?&brc))*?"error"\s*:'
           # 2. Writers that only ever produce a hand-rolled error body:
           #    http.Error (text/plain, no envelope) and AbortWithStatusJSON
           #    (what ginpingo.AbortError calls internally; nothing in this
@@ -274,11 +275,14 @@ jobs:
           #    huma's default NewError serialises every extra error into the
           #    body as {"message": err.Error()}, so this leaks without
           #    err.Error() appearing in the code. The only extras allowed
-          #    are literal &huma.ErrorDetail{...} values: their fields are
-          #    what the caller wrote, so they leak nothing (huma's own idiom
-          #    for pointing at the offending input). Anything else after the
-          #    message (an error, errs...) fails.
-          P_HUMAEXTRA="${DEF}"'\bhuma\.(?:Error\d{3}\w*\(\s*(?&arg)|NewError\(\s*(?&arg)\s*,\s*(?&arg)|NewErrorWithContext\(\s*(?&arg)\s*,\s*(?&arg)\s*,\s*(?&arg))(?:\s*,\s*&huma\.ErrorDetail\s*(?&brc))*\s*,(?!\s*&huma\.ErrorDetail\s*\{)'
+          #    are literal &huma.ErrorDetail{...} values without a Value
+          #    field (huma's idiom for pointing at the offending input):
+          #    Location and Message are strings you write, but Value is an
+          #    `any` huma serialises into the body, so an error put there
+          #    leaks. Anything else after the message (an error, errs...,
+          #    a detail with Value:) fails. A trailing comma before `)` is
+          #    fine.
+          P_HUMAEXTRA="${DEF}"'\bhuma\.(?:Error\d{3}\w*\(\s*(?&arg)|NewError\(\s*(?&arg)\s*,\s*(?&arg)|NewErrorWithContext\(\s*(?&arg)\s*,\s*(?&arg)\s*,\s*(?&arg))(?:\s*,\s*&huma\.ErrorDetail\s*(?=\{)(?![^{}]*\bValue\s*:)(?&brc))*\s*,(?!\s*(?:\)|&huma\.ErrorDetail\s*\{(?![^{}]*\bValue\s*:)))'
 
           fail=0
           gate_scope_nonempty "error-body gate" rg --files --hidden --no-ignore-vcs "${GLOBS[@]}" . || fail=1
@@ -360,18 +364,20 @@ jobs:
           done
           [ "$missing" -eq 0 ] || exit 1
           for v in $vars; do
-            # A value must be present: not empty, not "" or '', not only a
-            # comment. ((creds.password)) refers to a nested key (creds: /
+            # A value must be present: not empty, not "" or '', not ~ or
+            # null, not only a comment. Known limits: a block value on the
+            # next lines (key: / - a) is rejected, and a nested key of the
+            # same name anywhere in the file counts as present. ((creds.password)) refers to a nested key (creds: /
             # password:), whose value sits on the following lines, so for a
             # dotted var only the top-level key's presence is checked.
             key=${v%%.*}
             if [ "$key" = "$v" ]; then
-              re="^[[:space:]]*${key}:[[:space:]]*([^[:space:]#\"']|\"[^\"]|'[^'])"
+              re="^[[:space:]]*${key}:[[:space:]]*([^[:space:]#\"'~]|\"[^\"]|'[^'])"
             else
               re="^[[:space:]]*${key}:"
             fi
             for f in vars.example.yml .github/workflows/deploy.yml; do
-              if ! grep -qE "$re" "$f"; then
+              if ! grep -qE "$re" "$f" || grep -qE "^[[:space:]]*${key}:[[:space:]]*null[[:space:]]*(#.*)?$" "$f"; then
                 echo "::error::manifest.yml uses ((${v})) but ${f} has no '${key}:' key with a value. Add it, or cf push --vars-file fails with 'Expected to find variables: ${v}'." >&2
                 missing=1
               fi
@@ -412,7 +418,7 @@ jobs:
             echo "::error::No golangci/golangci-lint-action step found in .github/workflows; this gate has nothing to compare. Update or remove it deliberately." >&2
             exit 1
           fi
-          if grep -qE ': (MISSING|latest)$' <<<"$pins"; then
+          if grep -qiE ': (MISSING|latest)$' <<<"$pins"; then
             echo "::error::A golangci-lint-action step has no version: input, or 'latest', so it runs whatever is newest. Pin it to the same version as the others." >&2
             exit 1
           fi
