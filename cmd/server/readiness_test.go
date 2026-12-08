@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -14,9 +15,30 @@ import (
 	"github.com/hochfrequenz/btpingo/btpingotest"
 )
 
+// anyDestCaller serves every destination name through one
+// btpingotest.HandlerCaller. The example handlers' destination name is a
+// literal apply-config rewrites in examples/ only, so a test here must
+// not depend on it.
+type anyDestCaller struct{ hc *btpingotest.HandlerCaller }
+
+func (a anyDestCaller) CallOnPremise(ctx context.Context, _, method, path string,
+	h http.Header, body io.Reader) (*http.Response, error) {
+	return a.hc.CallOnPremise(ctx, btpingotest.DefaultDestinationName, method, path, h, body)
+}
+
+func newAnyDestCaller(t *testing.T, sap http.Handler, breaker *btpingo.LogonBreaker) anyDestCaller {
+	t.Helper()
+	hc, err := btpingotest.NewHandlerCaller(sap, btpingotest.WithLogonBreaker(breaker))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(hc.Close)
+	return anyDestCaller{hc: hc}
+}
+
 // Test_Readyz_WiringWithLogonBreaker drives /readyz through the production
 // wiring (newReadiness + buildRouter) against a fake SAP behind the real
-// logon breaker. It pins the two properties the wiring exists for:
+// logon breaker. It pins the properties the wiring exists for:
 //
 //   - /readyz is unauthenticated and reports the on-prem chain, with the
 //     fixed {"status","upstream"} bodies;
@@ -38,13 +60,7 @@ func Test_Readyz_WiringWithLogonBreaker(t *testing.T) {
 			w.WriteHeader(http.StatusOK)
 		})
 		breaker := btpingo.NewLogonBreaker()
-		caller, err := btpingotest.NewHandlerCaller(sap,
-			btpingotest.WithDestinationName("HF_S4"),
-			btpingotest.WithLogonBreaker(breaker))
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(caller.Close)
+		caller := newAnyDestCaller(t, sap, breaker)
 		r := buildRouter(rejectAuth, caller, fakeRouteMutator{}, newReadiness(caller, breaker), logger)
 
 		rec := httptest.NewRecorder()
@@ -65,13 +81,7 @@ func Test_Readyz_WiringWithLogonBreaker(t *testing.T) {
 			w.WriteHeader(http.StatusUnauthorized)
 		})
 		breaker := btpingo.NewLogonBreaker()
-		caller, err := btpingotest.NewHandlerCaller(sap,
-			btpingotest.WithDestinationName("HF_S4"),
-			btpingotest.WithLogonBreaker(breaker))
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(caller.Close)
+		caller := newAnyDestCaller(t, sap, breaker)
 		ready := newReadiness(caller, breaker)
 		r := buildRouter(rejectAuth, caller, fakeRouteMutator{}, ready, logger)
 
@@ -102,13 +112,7 @@ func Test_Readyz_WiringWithLogonBreaker(t *testing.T) {
 			w.WriteHeader(http.StatusOK)
 		})
 		breaker := btpingo.NewLogonBreaker()
-		caller, err := btpingotest.NewHandlerCaller(sap,
-			btpingotest.WithDestinationName("HF_S4"),
-			btpingotest.WithLogonBreaker(breaker))
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(caller.Close)
+		caller := newAnyDestCaller(t, sap, breaker)
 		r := buildRouter(func(c *gin.Context) { c.Next() }, caller, fakeRouteMutator{},
 			newReadiness(caller, breaker), logger)
 
