@@ -33,7 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Self-test scan_gate's own exit-code contract
+      - name: Self-test scan_gate and the liveness helpers
         run: |
           set -euo pipefail
           source "$GITHUB_WORKSPACE/.github/scripts/scan-gate.sh"
@@ -53,6 +53,25 @@ jobs:
           expect 1 sh -c 'exit 2'              # exit 2: tool error -> gate fails
           expect 1 scan-gate-self-test-missing # exit 127           -> gate fails
           echo "OK: scan_gate maps exit 0/1/2/127 to fail/pass/fail/fail."
+
+          # The liveness helpers must fail when their control does not match
+          # or their scope is empty, or every gate using them passes vacuously.
+          expect_helper() { # expect_helper <want-rc> <helper> <args...>
+            local want=$1 got=0
+            shift
+            "$@" 2>/dev/null || got=$?
+            if [ "$got" -ne "$want" ]; then
+              echo "::error::liveness helper self-test: '$*' returned $got, want $want." >&2
+              exit 1
+            fi
+          }
+          expect_helper 0 gate_positive_control "self-test" "abc" grep -q b
+          expect_helper 1 gate_positive_control "self-test" "abc" grep -q z
+          expect_helper 1 gate_positive_control "self-test" "abc" sh -c 'exit 2'
+          expect_helper 0 gate_scope_nonempty "self-test" echo some-file
+          expect_helper 1 gate_scope_nonempty "self-test" true
+          expect_helper 1 gate_scope_nonempty "self-test" sh -c 'echo x; exit 2'
+          echo "OK: gate_positive_control and gate_scope_nonempty fail on a dead control or an empty scope."
 
       - name: Install ripgrep (with PCRE2)
         run: |
@@ -189,7 +208,7 @@ jobs:
           set -euo pipefail
           # Every error a client sees goes through the envelope:
           # ginpingo.AbortError on gin routes, a huma error constructor
-          # with ONLY a user-safe message on huma routes. err.Error() can
+          # with a user-safe message (and no error values) on huma routes. err.Error() can
           # carry SAP internals, hostnames and field names the caller never
           # sent; the underlying error belongs in AbortError's last
           # parameter (logged server-side), never in the body.
@@ -219,6 +238,13 @@ jobs:
           #     calling .Error().
           #   - huma.WriteErr and custom huma.NewError overrides.
           #   - writers called through a helper defined elsewhere.
+          #   - a rune literal containing '"', '(' or ')' inside the call
+          #     ends the parse early, so that call is not checked.
+          # KNOWN FALSE POSITIVES (loud, never silent): Go comments are
+          # scanned like code, so a comment quoting a forbidden call fires;
+          # and .Error() anywhere in an AbortError call fires, even inside
+          # its logged-only last argument (errors.New(err.Error())). Pass
+          # the error itself there.
           #
           # THE ONE EXCEPTION is a go-playground/validator message from
           # ShouldBindJSON, which describes the client's own input (README
@@ -233,8 +259,8 @@ jobs:
           DEF='(?(DEFINE)(?<str>"(?:[^"\\\n]|\\.)*"|`[^`]*`)(?<par>\((?:[^()"`]|(?&str)|(?&par))*\))(?<brc>\{(?:[^{}"`]|(?&str)|(?&brc))*\})(?<arg>(?:[^,(){}"`]|(?&str)|(?&par)|(?&brc))+))'
 
           # 1. A hand-rolled envelope: an "error" key at the top level of a
-          #    gin.H or map[string]any literal.
-          P_ENVELOPE="${DEF}"'(?:gin\.H|map\[string\](?:any|interface\{\}))\{(?:[^{}"`]|(?&str)|(?&brc))*?"error"\s*:'
+          #    gin.H or map[string]<anything> literal.
+          P_ENVELOPE="${DEF}"'(?:gin\.H|map\[string\](?:interface\{\}|\w+))\{(?:[^{}"`]|(?&str)|(?&brc))*?"error"\s*:'
           # 2. Writers that only ever produce a hand-rolled error body:
           #    http.Error (text/plain, no envelope) and AbortWithStatusJSON
           #    (what ginpingo.AbortError calls internally; nothing in this
@@ -247,9 +273,12 @@ jobs:
           # 4. huma's variadic leak: huma.Error502BadGateway("msg", err).
           #    huma's default NewError serialises every extra error into the
           #    body as {"message": err.Error()}, so this leaks without
-          #    err.Error() appearing in the code. A huma error constructor
-          #    takes only its message (NewError: status + message).
-          P_HUMAEXTRA="${DEF}"'\bhuma\.(?:Error\d{3}\w*\(\s*(?&arg)|NewError\(\s*(?&arg)\s*,\s*(?&arg)|NewErrorWithContext\(\s*(?&arg)\s*,\s*(?&arg)\s*,\s*(?&arg))\s*,'
+          #    err.Error() appearing in the code. The only extras allowed
+          #    are literal &huma.ErrorDetail{...} values: their fields are
+          #    what the caller wrote, so they leak nothing (huma's own idiom
+          #    for pointing at the offending input). Anything else after the
+          #    message (an error, errs...) fails.
+          P_HUMAEXTRA="${DEF}"'\bhuma\.(?:Error\d{3}\w*\(\s*(?&arg)|NewError\(\s*(?&arg)\s*,\s*(?&arg)|NewErrorWithContext\(\s*(?&arg)\s*,\s*(?&arg)\s*,\s*(?&arg))(?:\s*,\s*&huma\.ErrorDetail\s*(?&brc))*\s*,(?!\s*&huma\.ErrorDetail\s*\{)'
 
           fail=0
           gate_scope_nonempty "error-body gate" rg --files --hidden --no-ignore-vcs "${GLOBS[@]}" . || fail=1
@@ -264,7 +293,7 @@ jobs:
             rg "${FLAGS[@]}" "${GLOBS[@]}" -e "$P_RAW" . || fail=1
           scan_gate "err.Error() (or another .Error()) is reaching a client. Pass a user-safe message; give the error to ginpingo.AbortError's last parameter so it is logged server-side. A go-playground/validator message may pass, marked with '// product-guards: validator-message' on its line." \
             rg "${FLAGS[@]}" "${GLOBS[@]}" -e "$P_ERRMSG" . || fail=1
-          scan_gate "A huma error constructor was given more than its user-safe message. huma serialises every extra error into the response body, so this leaks without err.Error() appearing in your code. Pass only the message; log the cause separately." \
+          scan_gate "A huma error constructor was given an error besides its user-safe message. huma serialises every extra error into the response body, so this leaks without err.Error() appearing in your code. Pass only the message (plus literal &huma.ErrorDetail{...} values if you need them); log the cause separately." \
             rg "${FLAGS[@]}" "${GLOBS[@]}" -e "$P_HUMAEXTRA" . || fail=1
           exit "$fail"
 
@@ -306,7 +335,8 @@ jobs:
           #
           # The value must be non-empty: a bare `key:` satisfies cf's
           # placeholder resolution and interpolates null, a silently wrong
-          # deploy rather than a loud one.
+          # deploy rather than a loud one. For a dotted var such as
+          # ((creds.password)) only the top-level key is checked.
           #
           # The var list is captured into a variable first. A failing grep
           # inside a `for v in $(...)` word list does not trip set -e; the
@@ -322,13 +352,27 @@ jobs:
             exit 0
           fi
           missing=0
+          for f in vars.example.yml .github/workflows/deploy.yml; do
+            if [ ! -f "$f" ]; then
+              echo "::error::$f is missing; this gate checks every manifest.yml var against it. Restore it, or edit this gate if your fork deploys differently." >&2
+              missing=1
+            fi
+          done
+          [ "$missing" -eq 0 ] || exit 1
           for v in $vars; do
+            # A value must be present: not empty, not "" or '', not only a
+            # comment. ((creds.password)) refers to a nested key (creds: /
+            # password:), whose value sits on the following lines, so for a
+            # dotted var only the top-level key's presence is checked.
+            key=${v%%.*}
+            if [ "$key" = "$v" ]; then
+              re="^[[:space:]]*${key}:[[:space:]]*([^[:space:]#\"']|\"[^\"]|'[^'])"
+            else
+              re="^[[:space:]]*${key}:"
+            fi
             for f in vars.example.yml .github/workflows/deploy.yml; do
-              # Escape the dots ((creds.password) is valid cf syntax) so the
-              # var name is matched literally.
-              key=${v//./\\.}
-              if ! grep -qE "^[[:space:]]*${key}:[[:space:]]*[^[:space:]]" "$f"; then
-                echo "::error::manifest.yml uses ((${v})) but ${f} has no non-empty '${v}:' key. Add it, or cf push --vars-file fails with 'Expected to find variables: ${v}'." >&2
+              if ! grep -qE "$re" "$f"; then
+                echo "::error::manifest.yml uses ((${v})) but ${f} has no '${key}:' key with a value. Add it, or cf push --vars-file fails with 'Expected to find variables: ${v}'." >&2
                 missing=1
               fi
             done
@@ -355,10 +399,11 @@ jobs:
           # first `version:` before the next `- ` list item (the next step)
           # and print it, or MISSING if there is none.
           pins=$(awk '
-            function flush() { if (open) { print FILENAME ": " (ver == "" ? "MISSING" : ver) } open = 0; ver = "" }
+            function flush() { if (open) { print file ": " (ver == "" ? "MISSING" : ver) } open = 0; ver = "" }
+            { sub(/\r$/, "") }
             FNR == 1 { flush() }
             /^[[:space:]]*-[[:space:]]/ { flush() }
-            /^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*golangci\/golangci-lint-action/ { open = 1; ver = ""; next }
+            /^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*golangci\/golangci-lint-action/ { open = 1; ver = ""; file = FILENAME; next }
             open && ver == "" && /^[[:space:]]*version:/ { v = $0; sub(/^[[:space:]]*version:[[:space:]]*/, "", v); sub(/[[:space:]]*#.*$/, "", v); ver = v }
             END { flush() }
           ' "${files[@]}" | tr -d "\"'")
@@ -367,8 +412,8 @@ jobs:
             echo "::error::No golangci/golangci-lint-action step found in .github/workflows; this gate has nothing to compare. Update or remove it deliberately." >&2
             exit 1
           fi
-          if grep -q ': MISSING$' <<<"$pins"; then
-            echo "::error::A golangci-lint-action step has no version: input, so it runs whatever is latest. Pin it to the same version as the others." >&2
+          if grep -qE ': (MISSING|latest)$' <<<"$pins"; then
+            echo "::error::A golangci-lint-action step has no version: input, or 'latest', so it runs whatever is newest. Pin it to the same version as the others." >&2
             exit 1
           fi
           distinct=$(sed 's/^.*: //' <<<"$pins" | sort -u)

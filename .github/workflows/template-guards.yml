@@ -123,7 +123,7 @@ jobs:
             'github.com/hochfrequenz/go-sap-btp-cf-template' .
 
   magic_string_gate:
-    name: magic-string gate (module path + ./cmd/server + chores table)
+    name: magic-string gate (module path + ./cmd/server)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

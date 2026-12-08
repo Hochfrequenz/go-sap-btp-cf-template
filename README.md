@@ -14,7 +14,7 @@ Fork it, fill in one `config.yml`, `cf push` and you get a production-grade Go b
 | **Typed handlers**   | Two demo endpoints (`GET /api/adt-discovery`, `POST /api/adt-checkrun`) with request validation, typed responses, and one-method-fake tests                                                                                 |
 | **Error envelope**   | `ginpingo.AbortError` + stable JSON error shape with request IDs                                                                                                                                                            |
 | **Compression**      | Responses gzip- or zstd-compressed per `Accept-Encoding` (zstd preferred when both are offered) via [`btpingo.CompressHandler`](https://github.com/hochfrequenz/btpingo/blob/v0.2.0/compress.go) at the `http.Server` level |
-| **CI / CD**          | GitHub Actions pipeline: lint, test, template-guards, `cf push` to Cloud Foundry                                                                                                                                            |
+| **CI / CD**          | GitHub Actions pipeline: lint, test, template + product guards, `cf push` to Cloud Foundry                                                                                                                                  |
 | **Fork tooling**     | `go run ./cmd/apply-config` rewrites module path, app name, CF coordinates, and destination names from `config.yml` — one command, whole tree                                                                               |
 
 ### Architecture at a glance
