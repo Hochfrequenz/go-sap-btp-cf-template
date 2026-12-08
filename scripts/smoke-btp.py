@@ -5,8 +5,9 @@
 
 SAP USER LOCKOUT WARNING: with --with-sap, the call to /api/adt-discovery reaches the SAP system.
 The Go service then logs on with the technical user stored in the BTP destination. With a wrong or
-expired destination password, ONE such call can cost TWO failed SAP logons: btpingo re-reads the
-destination and retries once on a 401 (btpingo v0.5.0 service.go). SAP locks the user after a few
+expired destination password, ONE such call costs one failed SAP logon, and after that the template's
+logon breaker refuses calls without reaching SAP. A fork that removed the breaker pays TWO per call:
+btpingo then re-reads the destination and retries once on a 401. SAP locks the user after a few
 failed logons, which takes down every consumer of that user. The default run (without --with-sap)
 never reaches SAP, but still keep it to one run: there is deliberately no retry logic. If a call
 fails, fix the cause before running again.

@@ -490,12 +490,12 @@ svc, err := btpingo.NewService(env,
 
 What it does, per destination:
 
-- Until the first answer, only one call at a time reaches SAP, so a burst right after startup cannot lock the user.
+- Until SAP first answers with a 2xx or a 401, only one call at a time reaches SAP, so a burst right after startup cannot lock the user. The other calls wait, at most for the call timeout. Other statuses (403, 404, 500) do not end this phase.
 - A rejected logon (a 401 with a `WWW-Authenticate` challenge) **opens** the breaker. Calls then fail at once, without reaching SAP, with `btpingo.ErrLogonRejected`. The examples answer them with **503** and code `sap_logon_rejected`, not 502, because retrying does not help.
 - One probe call is let through every 15 minutes (`btpingo.WithBreakerInterval`). An accepted probe closes the breaker.
 - A rejected probe **latches** the breaker (`btpingo.WithBreakerLatchAfter`, default 1): no more calls until the app restarts.
 - It covers every attempt of the Service, the CSRF token fetch of `CallOnPremiseMutating` included, and it switches off the one replay after a 401 (`WithRetry401(false)`), because a replay would cost a second failed logon.
-- It logs at ERROR when it opens or latches, and never logs credentials.
+- It logs at ERROR when it opens, when a probe is rejected and when it latches, and at INFO when it closes again. It never logs credentials.
 
 **How many failed logons one wrong password costs**, with the default latch of 1.
 The breaker's state is in memory, so every app instance and every restart has its own budget.
@@ -536,7 +536,7 @@ The examples send no `sap-client`. If your destination user lives in a specific 
 
 ```go
 svc, err := btpingo.NewService(env,
-    btpingo.WithSAPClient("HF_S4", "123"), // your client, three digits; sent on every call to that destination, CSRF fetch included
+    btpingo.WithSAPClient("<your-destination>", "123"), // your client, three digits; sent on every call to that destination, CSRF fetch included
     // …
 )
 ```
@@ -611,12 +611,12 @@ Add a field with `validate:"required,oneof=EUR USD GBP"` and the spec carries th
 `adtcheckrun` and `invoicesync` stay gin-style (`func(c *gin.Context)`) - they read `jwtClaims` from the gin context map for their audit log, and surfacing that to a `context.Context`-only huma handler needs a small adapter tracked as follow-up.
 Both can coexist on the same router group; pick one per handler — never mix the two styles in a single endpoint.
 
-| Need                                                                                                                | Pick              | Why                                                                                                                   |
-| ------------------------------------------------------------------------------------------------------------------- | ----------------- | --------------------------------------------------------------------------------------------------------------------- |
-| Read-only (GET) and you want OpenAPI 3.1 / interactive docs coverage                                                | **huma**          | The route auto-appears in `/openapi.json`; no manual spec wiring.                                                     |
-| Mutating (POST / PUT / DELETE / PATCH) and you need `user_name` (or any other claim) from the JWT for audit logging | **gin**           | `c.MustGet(ginpingo.ClaimsContextKey)` is on the hot path; `ginpingo.AbortError` carries the typed envelope.          |
-| Mutating without claim access                                                                                       | **gin** (default) | Same envelope shape as the rest of the typed-error story; consistent with the two existing mutating examples.         |
-| Tied — could go either way                                                                                          | **gin**           | Matches more existing examples (2 of 3); easier for fork-authors to consistency-check against the canonical patterns. |
+| Need                                                                                                                | Pick              | Why                                                                                                                                         |
+| ------------------------------------------------------------------------------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Read-only (GET) and you want OpenAPI 3.1 / interactive docs coverage                                                | **huma**          | The route auto-appears in `/openapi.json`; no manual spec wiring.                                                                           |
+| Mutating (POST / PUT / DELETE / PATCH) and you need `user_name` (or any other claim) from the JWT for audit logging | **gin**           | `c.MustGet(ginpingo.ClaimsContextKey)` is on the hot path; `ginpingo.AbortError` carries the typed envelope.                                |
+| Mutating without claim access                                                                                       | **gin** (default) | Consistent with the two existing mutating examples; gin and huma routes answer errors with the same envelope, so this is a matter of style. |
+| Tied — could go either way                                                                                          | **gin**           | Matches more existing examples (2 of 3); easier for fork-authors to consistency-check against the canonical patterns.                       |
 
 > **Error envelope.** huma routes and gin routes answer errors in one shape, `btpingo.ErrorEnvelope` (`{"error":{"code":"upstream_unreachable","message":"…","request_id":"…"}}`), because `buildRouter` calls `humapingo.Install()` before the first `huma.Register`. Install is process-global and must run before registration: huma derives the error schema it publishes in the OpenAPI document at that point. huma handlers return `humapingo.Error(ctx, status, code, message)`; see [Return errors with a stable envelope](#return-errors-with-a-stable-envelope). huma's `huma.DefaultConfig` still adds a `$schema` key to response bodies, error bodies included.
 
@@ -922,8 +922,8 @@ Once this exists (and a handler that references it by name is wired in `buildRou
 
 ### 6. Smoke tests
 
-Three layered checks, running in order. If one fails, the earlier ones still isolate where in the chain things broke. Substitute `<approuter-host>` and `<domain>` for your deploy — typically `go-btp-mwe-web` and e.g. `cfapps.eu10.hana.ondemand.com`.
-All three assume the approuter is kept; without it (see ["Do you need the approuter?"](#do-you-need-the-approuter)),
+Layered checks, running in order. If one fails, the earlier ones still isolate where in the chain things broke. Substitute `<approuter-host>` and `<domain>` for your deploy — typically `go-btp-mwe-web` and e.g. `cfapps.eu10.hana.ondemand.com`.
+All of them assume the approuter is kept; without it (see ["Do you need the approuter?"](#do-you-need-the-approuter)),
 hit `https://<backend-host>.<domain>` directly and use a `client_credentials` bearer token instead of 6b's browser login.
 
 <details>
@@ -1309,7 +1309,7 @@ sequenceDiagram
     AR-->>Browser: response
 ```
 
-XSUAA client-credentials tokens are cached with a 30 s refresh leeway and collapsed via singleflight so a burst of concurrent requests does not hammer XSUAA. A `401` from the on-prem system on a GET-style (body-less) call invalidates the cached connectivity token and retries once, so mid-flight token expiry self-heals instead of bubbling up; a `403` is **not** retried (that means "authenticated but not authorized", which a fresh token cannot fix).
+XSUAA client-credentials tokens are cached with a 30 s refresh leeway and collapsed via singleflight so a burst of concurrent requests does not hammer XSUAA. A `401` from the on-prem system on a GET-style (body-less) call invalidates the cached connectivity token and destination. Without a logon breaker, btpingo then retries once, so mid-flight token expiry self-heals instead of bubbling up. The template installs the [logon breaker](#protect-the-sap-technical-user-the-logon-breaker), which switches that replay off (a replay with a wrong password is a second failed logon): the first 401 reaches the client as a 502, and the next call runs with fresh tokens. A `403` is **not** retried (that means "authenticated but not authorized", which a fresh token cannot fix).
 
 ## References
 

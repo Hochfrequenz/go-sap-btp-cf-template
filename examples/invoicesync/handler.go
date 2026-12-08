@@ -19,7 +19,6 @@ package invoicesync
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"net/http"
 	"time"
@@ -97,12 +96,11 @@ func Handler(svc btpingo.OnPremCaller) gin.HandlerFunc {
 			bytes.NewReader(body),
 		)
 		if err != nil {
-			if errors.Is(err, btpingo.ErrLogonRejected) {
+			if kind, detail := btpingo.ClassifyOnPremError(err); kind == btpingo.OnPremFailureLogonRejected {
 				// The logon breaker refused the call: SAP rejected the
 				// destination user's logon and nothing was sent. 503 with
 				// its own code, because the remedy is an operator fixing
 				// the destination, not a client retry.
-				_, detail := btpingo.ClassifyOnPremError(err)
 				ginpingo.AbortError(c, http.StatusServiceUnavailable, btpingo.CodeSAPLogonRejected,
 					detail, err)
 				return

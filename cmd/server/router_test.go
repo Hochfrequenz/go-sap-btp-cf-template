@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sort"
 	"strings"
 	"testing"
@@ -146,11 +148,11 @@ func Test_ServedOpenAPISpec_DeclaresAPIServer(t *testing.T) {
 	}
 }
 
-// Test_ServedOpenAPISpec_PublishesEnvelopeErrors pins that
-// humapingo.Install runs before the first huma.Register in buildRouter:
-// huma derives the error schema and content type it publishes at
-// registration, so an Install placed after it would publish
-// application/problem+json while the server sends the envelope.
+// Test_ServedOpenAPISpec_PublishesEnvelopeErrors pins that the served
+// document publishes the envelope as the error schema. It cannot catch a
+// wrong ORDER of Install and Register on its own: Install runs once per
+// process, and an earlier test's buildRouter has already run it.
+// Test_HumapingoInstall_PrecedesRegistration checks the order.
 func Test_ServedOpenAPISpec_PublishesEnvelopeErrors(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	r := buildRouter(func(c *gin.Context) { c.Next() }, fakeRouteCaller{}, fakeRouteMutator{}, stubReady{}, logger)
@@ -179,6 +181,32 @@ func Test_ServedOpenAPISpec_PublishesEnvelopeErrors(t *testing.T) {
 	}
 	if _, ok := def.Content["application/problem+json"]; ok {
 		t.Errorf("default response still published as application/problem+json: humapingo.Install ran too late")
+	}
+}
+
+// Test_HumapingoInstall_PrecedesRegistration checks in the source that
+// buildRouter calls humapingo.Install before it builds the huma API and
+// registers operations. huma derives the published error schema at
+// registration, and Install is once-per-process, so a served-document
+// test in this package cannot see a wrong order; production, which calls
+// buildRouter once, would publish application/problem+json.
+func Test_HumapingoInstall_PrecedesRegistration(t *testing.T) {
+	src, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	install := bytes.Index(src, []byte("\thumapingo.Install()"))
+	if install < 0 {
+		t.Fatal("main.go: no humapingo.Install() call")
+	}
+	for _, later := range []string{"humagin.NewWithGroup(", "adtdiscovery.Register("} {
+		i := bytes.Index(src, []byte(later))
+		if i < 0 {
+			t.Fatalf("main.go: no %s call", later)
+		}
+		if i < install {
+			t.Errorf("main.go: %s comes before humapingo.Install()", later)
+		}
 	}
 }
 

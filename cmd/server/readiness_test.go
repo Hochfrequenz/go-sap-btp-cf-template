@@ -43,9 +43,9 @@ func newAnyDestCaller(t *testing.T, sap http.Handler, breaker *btpingo.LogonBrea
 //   - /readyz is unauthenticated and reports the on-prem chain, with the
 //     fixed {"status","upstream"} bodies;
 //   - once SAP has rejected the logon, further /readyz calls do not reach
-//     SAP (the probe goes through the breaker, and the gate answers "not
-//     ready" before probing), so an anonymous caller cannot add failed
-//     logons towards the SAP user lock;
+//     SAP, so an anonymous caller cannot add failed logons towards the SAP
+//     user lock (the probe goes through the breaker; this subtest would
+//     pass without the gate too, the third one is the gate's own test);
 //   - the gate drops a cached "ready" as soon as the breaker opens, so
 //     /readyz does not report ready for up to a TTL while every API call
 //     is refused.
