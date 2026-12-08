@@ -117,12 +117,12 @@ func Run(root string, cfg *Config, dryRun bool) (*Result, error) {
 	// The walkers below (planGoImports, planExamplesDestination) read
 	// every *.go file straight off disk, independently of the phase-1
 	// rewrites above. cmd/server/main.go is now touched by both a
-	// singleFileRewriters entry (transformServerMainGo, OpenAPI title/
-	// version) and planGoImports (import-path rewrite) — without
+	// singleFileRewriters entry (transformServerMainGo, OpenAPI title)
+	// and planGoImports (import-path rewrite) — without
 	// threading the already-planned content through, planGoImports
 	// would plan its "After" from the *pre-rewrite* file, and Phase 2
 	// (which writes plan entries in order) would then silently discard
-	// the title/version change when it writes planGoImports' entry
+	// the title change when it writes planGoImports' entry
 	// afterwards. overrides carries every phase-1 "After" forward so
 	// later walkers build on top of it instead of reverting it.
 	overrides := make(map[string][]byte, len(plan))

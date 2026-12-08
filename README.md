@@ -140,8 +140,8 @@ library-intent surface is documented at [pkg.go.dev/github.com/hochfrequenz/btpi
 
 ## Using this repo as a template
 
-All per-deployment string values (app name, Go module path, CF subaccount coordinates, service instance names, **OpenAPI title/version**, **example-handler destination name**) live in a single [`config.yml`](config.yml) at the repo root.
-`cmd/apply-config` is a small Go tool that reads that file, type-checks every field, and rewrites the rest of the tree from it - `go.mod`, every Go import, `manifest.yml`, `xs-security.json`, `vars.example.yml`, `web/package.json`, `.github/workflows/deploy.yml`, the `DEFAULT_APP` literal in `scripts/smoke-btp.py`, the `huma.DefaultConfig(...)` title/version call in `cmd/server/main.go`, and the destination-name literal across `examples/**/*.go`.
+All per-deployment string values (app name, Go module path, CF subaccount coordinates, service instance names, **OpenAPI title**, **example-handler destination name**) live in a single [`config.yml`](config.yml) at the repo root.
+`cmd/apply-config` is a small Go tool that reads that file, type-checks every field, and rewrites the rest of the tree from it - `go.mod`, every Go import, `manifest.yml`, `xs-security.json`, `vars.example.yml`, `web/package.json`, `.github/workflows/deploy.yml`, the `DEFAULT_APP` literal in `scripts/smoke-btp.py`, the `huma.DefaultConfig(...)` title in `cmd/server/main.go`, and the destination-name literal across `examples/**/*.go`.
 
 > **Using AI assistance to navigate this template?** Start with [`CLAUDE.md`](CLAUDE.md) at the repo root - rules + pointers an AI assistant reads on every prompt to stay on-rails (handler placement, forbidden patterns, where things live). The README stays the human-facing reference; `CLAUDE.md` is its AI-facing companion.
 
@@ -299,6 +299,8 @@ Unit-test the handler with a one-method fake of `btpingo.OnPremCaller` / `btping
 
 ### Validate and sanitise at the Gin layer, not in SAP
 
+This section shows gin's `binding:` tags. huma handlers use different tags; see [the table below](#gin-and-huma-validate-with-different-tags) before you copy a tag.
+
 Sanitising a bad payload in ABAP is painful - data-type shaping is verbose, exception handling is heavy, and you cannot easily test an error path without a full transport-request round-trip.
 The same sanitising in Go is a struct tag and one line. Put the discipline as far to the left as possible.
 
@@ -322,12 +324,14 @@ type Request struct {
 Gin's binding uses [`go-playground/validator`](https://github.com/go-playground/validator); the tag vocabulary covers required / length / regex / enum / cross-field rules (`required_with`, `gtfield`, etc.).
 For shape-checks beyond the tag language, add a `Validate()` method on the request type and call it right after `ShouldBindJSON`.
 
-**This is the gin path only.** The two frameworks validate with different tags, and they are not interchangeable:
+#### gin and huma validate with different tags
+
+**The above is the gin path only.** The two frameworks validate with different tags, and they are not interchangeable:
 
 | Router   | Tags                                                                                                                         | Answers |
 | -------- | ---------------------------------------------------------------------------------------------------------------------------- | ------- |
-| **gin**  | `binding:"required,len=4,oneof=EUR USD GBP"` (go-playground/validator, via `c.ShouldBindJSON`)                               | 400     |
-| **huma** | `required:"true"`, `enum:"EUR,USD,GBP"`, `pattern:"^[A-Z]{4}$"`, `minLength`, `maxLength`, `minimum`, `maximum`, `format`, … | 422     |
+| **gin**  | `binding:"required,len=3,oneof=EUR USD GBP"` (go-playground/validator, via `c.ShouldBindJSON`)                               | 400     |
+| **huma** | `required:"true"`, `enum:"EUR,USD,GBP"`, `pattern:"^[A-Z]{3}$"`, `minLength`, `maxLength`, `minimum`, `maximum`, `format`, … | 422     |
 
 huma never calls go-playground/validator, so a `binding:` or `validate:` tag on a huma input struct is silently inert. Prefer a huma tag over a hand-written check in the handler: the tag lands in the published OpenAPI document, so the rule a generated client sees and the rule the server enforces cannot drift apart.
 
@@ -371,11 +375,11 @@ To genuinely lift the cap on one route, structure that route under its own route
 
 #### Router defaults: JSON 404/405, no redirects, HEAD on probes
 
-`buildRouter` changes four gin defaults that suit a browser app, not a JSON API:
+`buildRouter` sets four gin router options explicitly, because gin's behaviour suits a browser app, not a JSON API:
 
 - **`HandleMethodNotAllowed = true`**: a wrong verb on an existing path answers **405** with an `Allow` header, not a 404. `NoMethod` is engine-wide, so a wrong verb on `/api/...` answers 405 before authentication; that reveals only which verbs a path has.
 - **`NoRoute` / `NoMethod` go through `ginpingo.AbortError`**: 404 `not_found` and 405 `method_not_allowed` carry the error envelope with `request_id`, the security headers and an access-log line, instead of gin's `text/plain` "404 page not found".
-- **`RedirectTrailingSlash = false`, `RedirectFixedPath = false`**: gin answers those redirects during route matching, before any middleware, so they carry no `request_id`, no `Cache-Control` and no access-log line, and the `Location` is rebuilt from the _decoded_ path (a percent-encoded parameter can land on another resource). `GET /api/adt-discovery/` is a JSON 404 now. For a fork that already has clients, this changes the status for an existing input; say so in the release notes.
+- **`RedirectTrailingSlash = false`, `RedirectFixedPath = false`** (the second is already off in `gin.New()`; it is set so it stays off): gin answers those redirects during route matching, before any middleware, so they carry no `request_id`, no `Cache-Control` and no access-log line, and the `Location` is rebuilt from the _decoded_ path (a percent-encoded parameter can land on another resource). `GET /api/adt-discovery/` is a JSON 404 now. For a fork that already has clients, this changes the status for an existing input; say so in the release notes.
 - **`HEAD`** next to `GET` on `/healthz`, `/version` and `/readyz`: uptime monitors often send `HEAD`, and RFC 9110 expects it wherever `GET` works.
 
 #### Path parameters that contain `/` (SAP namespaces)
@@ -619,8 +623,8 @@ Moving the huma mount to the engine root in `cmd/server/main.go`'s `buildRouter`
 
 The spec's `components.securitySchemes` declares a global `bearerAuth` scheme (`type: http`, `scheme: bearer`, `bearerFormat: JWT`), set in `openAPIConfig()` (`cmd/server/main.go`) — it documents the JWT the `api` group's middleware already enforces, so a generated client knows to send `Authorization: Bearer <token>` and the Stoplight Elements page offers a place to paste one.
 The title shown at `/api/docs` and in the spec comes from `app.title` in `config.yml` (falls back to `app.name` when left blank), rewritten into `cmd/server/main.go`'s `huma.DefaultConfig(...)` call by `apply-config` — see [Using this repo as a template](#using-this-repo-as-a-template).
-The version (`info.version`) is not configured anywhere: it is `openAPIVersion()`, the release tag the build injects via `-ldflags` (the value `/version` reports) without the leading `v`, or `dev` locally. A literal that humans are asked to bump goes stale; a test (`Test_OpenAPIVersion_NoLiteralInSource`) fails if one comes back.
-`openAPIConfig()` also clears huma's default `CreateHooks`: they add a `$schema` URL to every response body and a `Link` header, both built from the request's `Host` or `X-Forwarded-Host`, so bodies would differ per hostname and be partly caller-controlled. The schemas stay published under `/api/schemas/*`.
+The version (`info.version`) is not configured anywhere: it is `openAPIVersion()`, the release tag the build injects via `-ldflags` (the value `/version` reports) without the leading `v`; `make build` injects `git describe` output, and a build without `-ldflags` (`go run`, `go test`) reports `dev`. A literal that humans are asked to bump goes stale; a test (`Test_OpenAPIVersion_NoLiteralInSource`) fails if one comes back.
+`openAPIConfig()` also clears huma's default `CreateHooks`: they add a `$schema` URL to every response body and a `Link` header, both built from the request's `Host` or `X-Forwarded-Host`, so bodies would differ per hostname and be partly caller-controlled. The schemas stay published under `/api/schemas/*`. Side effect: the same hook also declared an optional `$schema` property on every huma **request** body schema; without it, and with huma's `additionalProperties: false`, a request body that carries `$schema` (for example an object a client fetched and sends back) is rejected with 422.
 
 A huma-style handler looks like this.
 `examples/adtdiscovery/handler.go` is the canonical example in this repo:

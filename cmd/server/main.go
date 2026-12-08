@@ -251,7 +251,8 @@ func buildRouter(authMW gin.HandlerFunc, caller btpingo.OnPremCaller, mutator bt
 	//     405 with an Allow header, through NoMethod below. NoMethod is
 	//     engine-wide, so a wrong verb on /api/... answers 405 before
 	//     authentication runs; that reveals only which verbs a path has.
-	//   - RedirectTrailingSlash / RedirectFixedPath: gin answers these
+	//   - RedirectTrailingSlash / RedirectFixedPath (the latter already
+	//     off in gin.New(), set so it stays off): gin answers these
 	//     redirects during route matching, before any middleware, so the
 	//     redirect has no request_id, no Cache-Control and no access-log
 	//     line, and its Location is rebuilt from the decoded path (a
@@ -378,7 +379,9 @@ func openAPIConfig() huma.Config {
 	// bodies included) and a Link header. The URL is built from the
 	// request's Host, or from X-Forwarded-Host / Forwarded when present,
 	// so bodies differ per hostname and are partly caller-controlled.
-	// The schemas stay published at /api/schemas/*.
+	// The schemas stay published at /api/schemas/*. Side effect: the same
+	// hook declared an optional "$schema" property on request bodies, so
+	// a huma request body carrying "$schema" now gets a 422.
 	cfg.CreateHooks = nil
 	// huma.NewWithGroup mounts operations at their path relative to the
 	// "api" group ("/adt-discovery", not "/api/adt-discovery"), and

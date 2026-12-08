@@ -84,6 +84,24 @@ func Test_WrongVerb_Is405WithAllowAndEnvelope(t *testing.T) {
 	}
 }
 
+// Test_WrongVerbOnAPI_Is405BeforeAuth pins what the main.go comment and
+// the README say: NoMethod is engine-wide, so a wrong verb on an /api
+// path answers 405 even without a token (revealing only which verbs the
+// path has), while the right verb still meets the auth middleware.
+func Test_WrongVerbOnAPI_Is405BeforeAuth(t *testing.T) {
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	rejectAuth := func(c *gin.Context) { c.AbortWithStatus(http.StatusUnauthorized) }
+	r := buildRouter(rejectAuth, discoveryCaller{}, fakeRouteMutator{}, stubReady{}, logger)
+
+	rec := serve(r, http.MethodPost, "/api/adt-discovery")
+	if rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != "GET" {
+		t.Errorf("POST /api/adt-discovery without token: got %d Allow %q, want 405 Allow GET", rec.Code, rec.Header().Get("Allow"))
+	}
+	if rec := serve(r, http.MethodGet, "/api/adt-discovery"); rec.Code != http.StatusUnauthorized {
+		t.Errorf("GET /api/adt-discovery without token: got %d, want 401", rec.Code)
+	}
+}
+
 // Test_UnknownPath_Is404Envelope pins NoRoute.
 func Test_UnknownPath_Is404Envelope(t *testing.T) {
 	r, logs := newDefaultsRouter(t, erroringCaller{})

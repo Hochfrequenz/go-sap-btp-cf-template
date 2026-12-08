@@ -511,7 +511,7 @@ func Test_Run_IsAtomicWhenATransformFails(t *testing.T) {
 // Test_Run_ServerMainGoSurvivesBothOverlappingRewriters pins a real
 // regression: cmd/server/main.go is rewritten by two independent
 // passes — the singleFileRewriters entry for transformServerMainGo
-// (OpenAPI title/version) and the tree-wide planGoImports walker (its
+// (OpenAPI title) and the tree-wide planGoImports walker (its
 // own import-path literal). Run's Phase 2 writes every plan entry for
 // that path in order, so whichever entry was planned from the stale,
 // pre-rewrite file would silently clobber the other's change on
