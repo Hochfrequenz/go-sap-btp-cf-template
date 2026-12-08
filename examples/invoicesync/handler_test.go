@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -192,4 +193,22 @@ func Test_Register_AttachesPOSTRoute(t *testing.T) {
 	r.ServeHTTP(w, req)
 
 	then.AssertThat(t, w.Code, is.EqualTo(http.StatusOK))
+}
+
+// Test_Handler_SurfacesLogonRejectedAs503 pins the logon-breaker branch:
+// a call the breaker refused is a 503 sap_logon_rejected, not a 502.
+func Test_Handler_SurfacesLogonRejectedAs503(t *testing.T) {
+	fake := &fakeOnPrem{err: fmt.Errorf("guard: %w", btpingo.ErrLogonRejected)}
+	r := newRouter(fake)
+
+	body := `{"company_code":"1000","posting_date":"2026-04-23T00:00:00Z","amount_cents":1,"currency":"EUR"}`
+	req := httptest.NewRequest(http.MethodPost, "/invoice-sync", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	then.AssertThat(t, w.Code, is.EqualTo(http.StatusServiceUnavailable))
+	var env btpingo.ErrorEnvelope
+	then.AssertThat(t, json.Unmarshal(w.Body.Bytes(), &env), is.Nil())
+	then.AssertThat(t, env.Error.Code, is.EqualTo(btpingo.CodeSAPLogonRejected))
 }

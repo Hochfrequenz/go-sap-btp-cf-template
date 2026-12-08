@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -370,4 +371,24 @@ func Test_Handler_HandlesMessageWithoutPositionFragment(t *testing.T) {
 	then.AssertThat(t, len(resp.Reports[0].Messages), is.EqualTo(1))
 	then.AssertThat(t, resp.Reports[0].Messages[0].Line, is.EqualTo(0))
 	then.AssertThat(t, resp.Reports[0].Messages[0].Column, is.EqualTo(0))
+}
+
+// Test_Handler_SurfacesLogonRejectedAs503 pins the logon-breaker branch:
+// a call the breaker refused (btpingo.ErrLogonRejected, wrapped or not)
+// is a 503 sap_logon_rejected, not a 502, because retrying does not help
+// until an operator fixes the destination.
+func Test_Handler_SurfacesLogonRejectedAs503(t *testing.T) {
+	fake := &fakeMutator{err: fmt.Errorf("guard: %w", btpingo.ErrLogonRejected)}
+	r := newRouter(fake)
+
+	req := httptest.NewRequest(http.MethodPost, "/adt-checkrun", strings.NewReader(reqBodyAbapSyntaxClass))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	then.AssertThat(t, w.Code, is.EqualTo(http.StatusServiceUnavailable))
+	var env btpingo.ErrorEnvelope
+	then.AssertThat(t, json.Unmarshal(w.Body.Bytes(), &env), is.Nil())
+	then.AssertThat(t, env.Error.Code, is.EqualTo(btpingo.CodeSAPLogonRejected))
+	then.AssertThat(t, strings.Contains(w.Body.String(), "guard:"), is.False())
 }

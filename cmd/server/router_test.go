@@ -34,6 +34,15 @@ func (fakeRouteMutator) CallOnPremiseMutating(_ context.Context, _, _, _ string,
 	return nil, nil
 }
 
+// stubReady stands in for the /readyz handler (btpingo.Readiness in
+// production) so router tests never probe anything.
+type stubReady struct{}
+
+func (stubReady) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = io.WriteString(w, `{"status":"ok","upstream":"ok"}`)
+}
+
 // Test_RouterAllowList pins the exact set of routes buildRouter mounts.
 // It walks the REAL gin route table (r.Routes()), not the OpenAPI document —
 // POST /api/adt-checkrun is gin-registered and appears in no OpenAPI spec,
@@ -46,7 +55,7 @@ func (fakeRouteMutator) CallOnPremiseMutating(_ context.Context, _, _, _ string,
 // the surprise #125 is about.
 func Test_RouterAllowList(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	r := buildRouter(func(c *gin.Context) { c.Next() }, fakeRouteCaller{}, fakeRouteMutator{}, logger)
+	r := buildRouter(func(c *gin.Context) { c.Next() }, fakeRouteCaller{}, fakeRouteMutator{}, stubReady{}, logger)
 
 	got := make(map[string]bool) // "METHOD /path" -> true
 	for _, ri := range r.Routes() {
@@ -61,6 +70,8 @@ func Test_RouterAllowList(t *testing.T) {
 	want := map[string]bool{
 		"GET /healthz":           true,
 		"GET /version":           true,
+		"GET /readyz":            true,
+		"HEAD /readyz":           true,
 		"GET /api/me":            true,
 		"GET /api/adt-discovery": true,
 		"POST /api/adt-checkrun": true,
@@ -110,7 +121,7 @@ func diff(a, b map[string]bool) []string {
 // in isolation.
 func Test_ServedOpenAPISpec_DeclaresAPIServer(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	r := buildRouter(func(c *gin.Context) { c.Next() }, fakeRouteCaller{}, fakeRouteMutator{}, logger)
+	r := buildRouter(func(c *gin.Context) { c.Next() }, fakeRouteCaller{}, fakeRouteMutator{}, stubReady{}, logger)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/openapi.json", nil)
 	rec := httptest.NewRecorder()
@@ -133,4 +144,49 @@ func Test_ServedOpenAPISpec_DeclaresAPIServer(t *testing.T) {
 	if spec.Servers[0].URL != "/api" {
 		t.Errorf("spec.servers[0].url = %q, want %q", spec.Servers[0].URL, "/api")
 	}
+}
+
+// Test_ServedOpenAPISpec_PublishesEnvelopeErrors pins that
+// humapingo.Install runs before the first huma.Register in buildRouter:
+// huma derives the error schema and content type it publishes at
+// registration, so an Install placed after it would publish
+// application/problem+json while the server sends the envelope.
+func Test_ServedOpenAPISpec_PublishesEnvelopeErrors(t *testing.T) {
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	r := buildRouter(func(c *gin.Context) { c.Next() }, fakeRouteCaller{}, fakeRouteMutator{}, stubReady{}, logger)
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/openapi.json", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/openapi.json: got %d", rec.Code)
+	}
+	var spec struct {
+		Paths map[string]map[string]struct {
+			Responses map[string]struct {
+				Content map[string]json.RawMessage `json:"content"`
+			} `json:"responses"`
+		} `json:"paths"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &spec); err != nil {
+		t.Fatal(err)
+	}
+	def, ok := spec.Paths["/adt-discovery"]["get"].Responses["default"]
+	if !ok {
+		t.Fatalf("no default (error) response published for GET /adt-discovery")
+	}
+	if _, ok := def.Content["application/json"]; !ok {
+		t.Errorf("default response content types: got %v, want application/json (the btpingo envelope)", keys(def.Content))
+	}
+	if _, ok := def.Content["application/problem+json"]; ok {
+		t.Errorf("default response still published as application/problem+json: humapingo.Install ran too late")
+	}
+}
+
+func keys[V any](m map[string]V) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }

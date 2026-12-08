@@ -27,6 +27,7 @@ package adtcheckrun
 import (
 	"bytes"
 	"encoding/xml"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -135,6 +136,16 @@ func Handler(svc btpingo.OnPremMutator) gin.HandlerFunc {
 			bytes.NewReader(body),
 		)
 		if err != nil {
+			if errors.Is(err, btpingo.ErrLogonRejected) {
+				// The logon breaker refused the call: SAP rejected the
+				// destination user's logon and nothing was sent. 503 with
+				// its own code, because the remedy is an operator fixing
+				// the destination, not a client retry.
+				_, detail := btpingo.ClassifyOnPremError(err)
+				ginpingo.AbortError(c, http.StatusServiceUnavailable, btpingo.CodeSAPLogonRejected,
+					detail, err)
+				return
+			}
 			ginpingo.AbortError(c, http.StatusBadGateway, btpingo.CodeUpstreamUnreachable,
 				"on-premise call failed", err)
 			return

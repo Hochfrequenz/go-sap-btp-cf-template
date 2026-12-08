@@ -30,6 +30,7 @@ package adtdiscovery
 import (
 	"context"
 	"encoding/xml"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -37,6 +38,21 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/hochfrequenz/btpingo"
+	"github.com/hochfrequenz/btpingo/humapingo"
+)
+
+// FORK: "HF_S4" is the name of Hochfrequenz's on-prem destination.
+// apply-config rewrites this literal across examples/**/*.go via
+// `examples.destination_name` in config.yml — change config.yml,
+// re-run apply-config, this constant updates with everything else.
+// The SAP path /sap/bc/adt/discovery is standard across any
+// ADT-enabled S/4 system and rarely needs changing.
+//
+// Package-level (not local to Handler) because Probe, the /readyz
+// probe cmd/server wires up, calls the same destination and path.
+const (
+	destinationName = "HF_S4"
+	sapPath         = "/sap/bc/adt/discovery"
 )
 
 // Response is the JSON shape the handler returns to the caller.
@@ -100,58 +116,90 @@ func Register(api huma.API, svc btpingo.OnPremCaller) {
 // parses the ATOM service XML, and returns a compact typed JSON view.
 // Fatal on XML parse failure — a well-formed SAP response is a
 // prerequisite for the three-leg call to be considered working at
-// all. Errors surface as huma's status-typed errors (502 with the
-// huma error model); the SAP-side Go error is captured for
-// operator-side context.
+// all. Errors surface as btpingo.ErrorEnvelope via humapingo.Error
+// (502 upstream_unreachable, or 503 sap_logon_rejected while the logon
+// breaker refuses calls), with request_id read from ctx; the SAP-side
+// Go error is logged for operator-side context, never sent.
+//
+// Requires humapingo.Install() before the API is built (cmd/server's
+// buildRouter does it); without it huma's own errors, such as a 422
+// on a bad parameter, stay RFC 9457 problem+json without request_id.
 func Handler(svc btpingo.OnPremCaller) func(context.Context, *DiscoveryInput) (*DiscoveryOutput, error) {
-	// FORK: "HF_S4" is the name of Hochfrequenz's on-prem destination.
-	// apply-config rewrites this literal across examples/**/*.go via
-	// `examples.destination_name` in config.yml — change config.yml,
-	// re-run apply-config, this constant updates with everything else.
-	// The SAP path /sap/bc/adt/discovery is standard across any
-	// ADT-enabled S/4 system and rarely needs changing.
-	const (
-		destinationName = "HF_S4"
-		sapPath         = "/sap/bc/adt/discovery"
-	)
-
 	return func(ctx context.Context, _ *DiscoveryInput) (*DiscoveryOutput, error) {
 		resp, err := svc.CallOnPremise(ctx,
 			destinationName, http.MethodGet, sapPath,
 			http.Header{"Accept": []string{"application/atomsvc+xml"}}, nil)
 		if err != nil {
-			// huma's default NewError attaches `errs[].Error()` to the
-			// response body — which would leak the underlying Go error
-			// text to the client. Log the raw err server-side (operator
-			// context); surface only the safe, classified detail (client
-			// contract). The kind also lands in slog so operators can
-			// grep / aggregate by it.
+			// Never put err's text into the response: it can carry
+			// hostnames and SAP internals. Log the raw err server-side
+			// (operator context); surface only the safe, classified
+			// detail (client contract). The kind also lands in slog so
+			// operators can grep / aggregate by it.
 			kind, detail := btpingo.ClassifyOnPremError(err)
 			slog.ErrorContext(ctx, "adt-discovery on-premise call failed",
 				"kind", kind, "err", err)
-			return nil, huma.Error502BadGateway(detail)
+			if kind == btpingo.OnPremFailureLogonRejected {
+				// The logon breaker refused the call: SAP rejected the
+				// destination user's logon and nothing was sent. 503
+				// with its own code, because the remedy is an operator
+				// fixing the destination, not a client retry.
+				return nil, humapingo.Error(ctx, http.StatusServiceUnavailable,
+					btpingo.CodeSAPLogonRejected, detail)
+			}
+			return nil, humapingo.Error(ctx, http.StatusBadGateway,
+				btpingo.CodeUpstreamUnreachable, detail)
 		}
 		defer func() { _ = resp.Body.Close() }()
 
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			slog.ErrorContext(ctx, "adt-discovery on-premise non-2xx",
 				"status", resp.StatusCode)
-			return nil, huma.Error502BadGateway(btpingo.OnPremNon2xxDetail(resp.StatusCode))
+			return nil, humapingo.Error(ctx, http.StatusBadGateway,
+				btpingo.CodeUpstreamUnreachable, btpingo.OnPremNon2xxDetail(resp.StatusCode))
 		}
 
 		raw, err := io.ReadAll(resp.Body)
 		if err != nil {
 			slog.ErrorContext(ctx, "adt-discovery body read failed", "err", err)
-			return nil, huma.Error502BadGateway("reading on-premise response body failed")
+			return nil, humapingo.Error(ctx, http.StatusBadGateway,
+				btpingo.CodeUpstreamUnreachable, "reading on-premise response body failed")
 		}
 
 		var svcDoc atomService
 		if err := xml.Unmarshal(raw, &svcDoc); err != nil {
 			slog.ErrorContext(ctx, "adt-discovery xml parse failed", "err", err)
-			return nil, huma.Error502BadGateway("parsing on-premise ATOM service document failed")
+			return nil, humapingo.Error(ctx, http.StatusBadGateway,
+				btpingo.CodeUpstreamUnreachable, "parsing on-premise ATOM service document failed")
 		}
 
 		return &DiscoveryOutput{Body: toResponse(svcDoc)}, nil
+	}
+}
+
+// Probe is the readiness probe cmd/server hands to btpingo.NewReadiness:
+// the same cheap GET as Handler, on the same destination, answering nil
+// on a 2xx. It proves the whole chain (Destination service,
+// Connectivity proxy, Cloud Connector, SAP logon) without parsing the
+// body.
+//
+// Pick a probe target that is cheap, read-only and allowed for the
+// destination's user; in your own ABAP API that is usually a small
+// GET such as /system (see docs/abap-backend-playbook.md). The probe
+// goes through the same svc as the handlers, so with a logon breaker
+// installed it is counted and paused like any other call.
+func Probe(svc btpingo.OnPremCaller) func(context.Context) error {
+	return func(ctx context.Context) error {
+		resp, err := svc.CallOnPremise(ctx, destinationName, http.MethodGet, sapPath,
+			http.Header{"Accept": []string{"application/atomsvc+xml"}}, nil)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return errors.New(btpingo.OnPremNon2xxDetail(resp.StatusCode))
+		}
+		return nil
 	}
 }
 

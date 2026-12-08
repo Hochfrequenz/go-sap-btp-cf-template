@@ -16,12 +16,14 @@ import (
 // if a demo route (or any future route) lands outside /api, it is reachable
 // without a token, the exact class of bug #125 is about.
 //
-// Keep this list in sync with buildRouter in main.go: GET /healthz and
-// GET /version are the only two routes registered on r directly, before the
-// api := r.Group("/api") + api.Use(authMW) line.
+// Keep this list in sync with buildRouter in main.go: the probes
+// (/healthz, /version, /readyz) are the only routes registered on r
+// directly, before the api := r.Group("/api") + api.Use(authMW) line.
 var publicRoutes = map[string]bool{
 	"GET /healthz": true,
 	"GET /version": true,
+	"GET /readyz":  true,
+	"HEAD /readyz": true,
 }
 
 // Test_RouterAllowList_AuthGated asserts every route buildRouter mounts,
@@ -38,7 +40,7 @@ var publicRoutes = map[string]bool{
 func Test_RouterAllowList_AuthGated(t *testing.T) {
 	teapot := func(c *gin.Context) { c.AbortWithStatus(http.StatusTeapot) }
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	r := buildRouter(teapot, fakeRouteCaller{}, fakeRouteMutator{}, logger)
+	r := buildRouter(teapot, fakeRouteCaller{}, fakeRouteMutator{}, stubReady{}, logger)
 
 	for _, ri := range r.Routes() {
 		key := ri.Method + " " + ri.Path
