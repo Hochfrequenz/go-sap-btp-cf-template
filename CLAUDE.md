@@ -8,6 +8,14 @@ The reasons behind each rule live in `README.md` — this file deliberately does
 
 Many fork-authors here are SAP-fluent (ABAP / cockpit / Cloud Connector) but not Go-fluent — they trust your output. That makes drift from these rules invisible to them. Stay strict.
 
+## How a change lands
+
+- **Review with independent context.** Every change, docs and issue text included, gets at least one review by an agent or a human who is given the task, the diff and the relevant spec, never the author's conversation, because a reviewer who watched the reasoning agrees with it. Treat findings as correct until you disprove them in the code, and say why when you do. Your own checks (tests, mutation testing, a manual deploy) show the change does what you intended, not that the intention was right, so they do not replace the review.
+- **Measured vs assumed.** A claim about SAP, BTP or performance in a PR, issue or doc says whether it was measured (date, method, release, for example SAP_BASIS 750 or 816) or reasoned from docs or source. Never blur the two: a reader acts on "measured" without re-checking.
+- **Exact issue references.** Across repositories, always write `owner/repo#N`; a bare `#N` resolves against the PR's own repository and silently links or closes the wrong thing. Use a closing keyword (`Closes`, `Fixes`, `Resolves`) only when the PR finishes the issue, otherwise write `Part of` or `Addresses`. GitHub matches a keyword anywhere, even in a sentence that negates it or across a line break, so never put one next to an issue number you do not mean to close.
+- **Performance needs a measurement.** Do not optimise without a measured before and after on a realistic input, because a rewrite justified by reasoning alone risks behaviour for a gain nobody has shown. Without that measurement the PR says "refactor, performance unmeasured".
+- **A reminder comment is not a mechanism.** Replace "keep this in sync with X" with a derived value, a test or a CI guard, because nobody reads the comment at the moment the other side changes. Where that is impossible, add a test that pins the two values together and states what it cannot see.
+
 ## When asked to add an HTTP handler
 
 1. **Pick the style.** huma (typed, OpenAPI-generated) vs gin (direct claim access, `ginpingo.AbortError`). Decision table at README §"OpenAPI 3.1 + interactive docs via huma" (right after the huma example): GET + want OpenAPI → huma; POST/PUT/DELETE/PATCH + need `user_name` for audit → gin; everything else → gin (default). Never mix the two styles in one handler.
