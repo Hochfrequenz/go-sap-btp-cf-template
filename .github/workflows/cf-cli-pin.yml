@@ -1,0 +1,37 @@
+name: cf CLI pin
+
+# deploy.yml installs the cf CLI at CF_CLI_VERSION and checks it against
+# .github/cf-cli.sha256. That step runs only on a release, so a bump of
+# one without the other would merge green and break the next deploy.
+# This check catches it in the PR, without downloading anything: the
+# archive named in the checksum file must be the one CF_CLI_VERSION
+# selects. (Whether the checksum itself is right is checked at deploy
+# time by sha256sum -c.)
+on:
+  pull_request:
+    paths:
+      - .github/workflows/deploy.yml
+      - .github/cf-cli.sha256
+      - .github/workflows/cf-cli-pin.yml
+
+permissions:
+  contents: read
+
+jobs:
+  cf-cli-pin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: CF_CLI_VERSION and .github/cf-cli.sha256 name the same archive
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^ *CF_CLI_VERSION: *\([0-9][0-9.]*\) *$/\1/p' .github/workflows/deploy.yml)
+          [ "$(printf '%s\n' "$version" | grep -c .)" = 1 ] || { echo "::error::expected exactly one CF_CLI_VERSION in deploy.yml, got: $version"; exit 1; }
+          want="cf8-cli_${version}_linux_x86-64.tgz"
+          lines=$(grep -c . .github/cf-cli.sha256)
+          read -r sum file < .github/cf-cli.sha256
+          if [ "$lines" != 1 ] || [ "$file" != "$want" ] || ! printf '%s' "$sum" | grep -Eq '^[0-9a-f]{64}$'; then
+            echo "::error::.github/cf-cli.sha256 must be one line '<sha256>  $want'. Bump CF_CLI_VERSION and the checksum together (see the comment above the install step in deploy.yml)."
+            exit 1
+          fi
+          echo "ok: $want"

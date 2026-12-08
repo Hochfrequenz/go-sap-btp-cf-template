@@ -189,6 +189,8 @@ jobs:
       # lock (README §"Protect the SAP technical user: the logon breaker").
       # It never fails the run: the app is deployed either way, and a red
       # run would invite a re-run, which is one more call.
+      # Targets the approuter host like the smoke test; a fork that dropped
+      # the approuter targets the backend host here too.
       - name: Readiness — /readyz once (report only, never fails)
         run: |
           base="https://${BACKEND_HOST}-web.${DOMAIN}"
@@ -197,7 +199,7 @@ jobs:
           if [ "$code" = "200" ]; then
             echo "::notice::/readyz 200 $body — the app reaches SAP"
           else
-            echo "::warning::/readyz answered $code $body — the app is deployed but does not reach SAP. Check 'cf logs <app> --recent' before calling it again; do not re-run this workflow to retry."
+            echo "::warning::/readyz answered $code $body — the app is deployed but does not reach SAP. Check 'cf logs <backend-host> --recent' before calling it again; do not re-run this workflow to retry."
           fi
 
       - name: cf logout (always)

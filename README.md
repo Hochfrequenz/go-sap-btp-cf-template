@@ -1093,7 +1093,7 @@ That is the only trigger: the workflow has no `workflow_dispatch`, because a man
 **Pinned third-party code.** The deploy job holds the CF password, so it is where a moved tag or a swapped download matters:
 
 - Every `uses:` in `.github/workflows/` is pinned to a full commit SHA with the version as a trailing comment (`actions/checkout@<sha> # v7.0.1`). Dependabot updates the SHA and the comment together.
-- The `cf` CLI is an exact version (`CF_CLI_VERSION` in `deploy.yml`), downloaded from the CLI's GitHub release and checked with `sha256sum -c .github/cf-cli.sha256` before it is installed. **Bump the version and the checksum together**, in one commit; the comment above that step in `deploy.yml` shows how. The checksum file names the archive by version, so bumping one without the other fails the deploy at that step.
+- The `cf` CLI is an exact version (`CF_CLI_VERSION` in `deploy.yml`), downloaded from the CLI's GitHub release and checked with `sha256sum -c .github/cf-cli.sha256` before it is installed. **Bump the version and the checksum together**, in one commit; the comment above that step in `deploy.yml` shows how. The checksum file names the archive by version, and `.github/workflows/cf-cli-pin.yml` fails a PR that bumps one without the other. Dependabot does not track `CF_CLI_VERSION`: CLI updates are manual.
 
 **Dependabot PRs merge themselves, majors included.** `.github/workflows/dependabot_automerge.yml` approves every Dependabot PR and enables auto-merge. That is a deliberate choice: the tests protect us. A dependency update that changes behaviour, a major of gin, huma, the JWT library or an action included, has to get through `go test -race`, the linters and the template guards before it lands, and the deploy `gate` runs them again on the release commit. This only holds if `main` requires those checks: with no required status checks, `gh pr merge --auto` merges at once. A fork that wants a human on majors filters on `dependabot/fetch-metadata`'s `update-type` in that workflow.
 
@@ -1115,7 +1115,8 @@ A template cannot carry repository settings. After forking, set them once:
 
 1. **Create the technical deploy user** and store it as `CF_USER` / `CF_PASSWORD` (see [Which CF identity to use](#which-cf-identity-to-use)).
 2. **Protect `main` with a ruleset that requires the CI checks** (Settings → Rules → Rulesets): the checks `test`, `coverage`, `lint`, `prettier`, `apply-config smoke (fixture rewrite + build + test)` and `magic-string gate (module path + ./cmd/server)`, plus pull requests and no force pushes. This repository's own `main` ruleset is set up that way. Dependabot automerge relies on it; without required checks it merges unchecked.
-3. **Enable Dependabot version updates** if the fork did not inherit them (`.github/dependabot.yml` covers Go modules and GitHub Actions).
+3. **Let the automerge workflow work**: Settings → General → Pull Requests → **Allow auto-merge**, and Settings → Actions → General → Workflow permissions → **Allow GitHub Actions to create and approve pull requests**. Both are off in a new repository; without them `dependabot_automerge.yml` fails at its approve or merge step and nothing merges.
+4. **On a GitHub fork, enable Dependabot version updates** (Settings → Code security); they are off on forks. A repository created from the template picks up `.github/dependabot.yml` (Go modules and GitHub Actions) automatically.
 
 ### Which CF identity to use
 
@@ -1170,9 +1171,9 @@ cf login && python3 scripts/smoke-btp.py --expect-version vX.Y.Z
    gh run watch <run-id>
    ```
 
-   It uses the old commit's `deploy.yml` env and `manifest.yml`: if the CF org, space or host changed since then, the re-run pushes to the old coordinates. It uses today's secrets.
+   It uses the old commit's `deploy.yml` env and `manifest.yml`: if the CF org, space or host changed since then, the re-run pushes to the old coordinates. Secrets are read when the job starts, so the re-run uses the current `CF_USER` / `CF_PASSWORD`.
 
-2. **Otherwise, cut a new patch release**: revert the faulty change on `main` and release `vX.Y.Z+1` as above.
+2. **Once that run is older than 30 days, GitHub refuses the re-run; cut a new patch release instead**: revert the faulty change on `main` and release `vX.Y.Z+1` as above.
 
 There is no manual deploy of an arbitrary ref. That is the price of having no `workflow_dispatch`, accepted so that a deploy always means a published release.
 The workflow has `concurrency: {group: deploy, cancel-in-progress: false}`, so a re-run started while a release deploy is running queues instead of interleaving two `cf push` runs. Neither path touches service instances: XSUAA, destination and `xs-security.json` changes made since are not rolled back. After a re-run, **fix forward**: merge the fix and cut a patch release. Do not leave the rollback as the long-term state.
