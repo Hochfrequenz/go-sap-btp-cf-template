@@ -29,12 +29,12 @@ Many fork-authors here are SAP-fluent (ABAP / cockpit / Cloud Connector) but not
 
 ## Forbidden patterns (CI gates these where marked)
 
-- `c.JSON(..., gin.H{"error": ...})` — leaks `err.Error()` into the response. Use `ginpingo.AbortError`. See README §"Return errors with a stable envelope".
-- `*btpingo.Service` outside `cmd/server/main.go` — **gated** by `template-guards.yml`'s "Handlers must depend on btpingo interfaces" step.
-- `slog.Warn(...)` / any `.Warn(` log call — **gated** by `template-guards.yml`'s "No `.Warn(` log calls" step. Either return an error (then the boundary logs it once) or log INFO/DEBUG. See README §"Logging — two levels, no warnings".
+- `c.JSON(..., gin.H{"error": ...})`, `http.Error`, `c.AbortWithStatusJSON`, `err.Error()` passed to any response writer (gin writers, `ginpingo.AbortError`'s message, a huma error constructor), or a second argument to a huma error constructor (huma serialises it into the body) — **gated** by `product-guards.yml`'s "Error bodies must not be hand-rolled" step. Use `ginpingo.AbortError` with a user-safe message. The one exception, a go-playground/validator message, needs `// product-guards: validator-message` on its line. See README §"Return errors with a stable envelope".
+- `*btpingo.Service` outside `cmd/server/main.go`, in any `*.go` file — **gated** by `product-guards.yml`'s "Handlers must depend on btpingo interfaces" step.
+- `slog.Warn(...)`, `slog.WarnContext(...)`, `slog.LevelWarn`, or any other WARN-level log call — **gated** by `product-guards.yml`'s "No WARN-level log calls" step. Either return an error (then the boundary logs it once) or log INFO/DEBUG. See README §"Logging — two levels, no warnings".
 - Raw `c.Request.Body` to `CallOnPremise` — turns the handler into a transparent proxy with the technical-user authority. `ginpingo.ProxyHandler` is the one place this exists, gated behind `ginpingo.RequireScope`.
 - A new destination-name string literal in `examples/**/*.go` outside the rewriter's scope — `apply-config` will not catch it on the fork's run, every endpoint will 502.
-- `redirect-uris` non-empty in `xs-security.json` — **gated** by `template-guards.yml`'s "xs-security.json redirect-uris must stay empty" step. Edit-update-restore is per-deploy only; never commit. See README §5a.
+- `redirect-uris` non-empty in `xs-security.json` — **gated** by `product-guards.yml`'s "xs-security.json redirect-uris must stay empty" step. Edit-update-restore is per-deploy only; never commit. See README §5a.
 - A token-checking middleware that enforces `iss` against `xsuaa.URL` — XSUAA emits a SAP-internal `iss` literal (`http://<zone>.localhost:8080/uaa/oauth/token`), not a public URL. Issuer is intentionally not enforced; signature + audience + expiry are. See `btpingo`'s `auth.go`.
 
 ## Project structure (where to put things)
@@ -56,5 +56,5 @@ Many fork-authors here are SAP-fluent (ABAP / cockpit / Cloud Connector) but not
 - **Deploy** → README §Deployment, then `docs/btp-deploy-walkthrough.de.md` §"Seit dem ersten Deploy gelandete Follow-ups" for what's changed since the chronological diary was written.
 - **Your own ABAP HTTP API behind the Go app** → `docs/abap-backend-playbook.md` (conventions, SAP pitfalls symptom-first, reference ABAP code).
 - **Library surface** → `btpingo`'s `doc.go` / [pkg.go.dev/github.com/hochfrequenz/btpingo](https://pkg.go.dev/github.com/hochfrequenz/btpingo) (and `ginpingo`'s for the Gin adapters). If your fix needs an unexported identifier there, propose adding it upstream in `btpingo`, not by re-forking `internal/btp`.
-- **CI gate fired** → read the gate's error message in `template-guards.yml`. The gate names the exact fix.
+- **CI gate fired** → read the gate's error message in `product-guards.yml` (product rules) or `template-guards.yml` (fork-time `apply-config` checks). The gate names the exact fix.
 - **Test patterns** → the fakes in `examples/*/handler_test.go` are the canonical references.

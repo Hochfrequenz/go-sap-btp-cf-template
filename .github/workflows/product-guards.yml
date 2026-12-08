@@ -1,0 +1,417 @@
+name: Product guards
+
+# Gates that protect a running product built from this template. They do
+# not depend on cmd/apply-config, examples/ or template-guards.yml, so a
+# fork that deletes the fork-time machinery after configuring itself
+# keeps every one of them. template-guards.yml holds the fork-time
+# checks (apply-config smoke, module path, ./cmd/server, the manual
+# chores table) and is the file such a fork deletes.
+#
+# Every "fails on match" gate here also proves it is alive before it
+# scans: its pattern must match a planted positive control, and its scope
+# must contain at least one file. A gate whose regex or glob has rotted
+# would otherwise pass on every tree, silently.
+#
+# Scope: the Go gates scan every *.go file in the repo (vendor/ and
+# node_modules/ excluded), not a list of directories. A fork that puts
+# its handlers in internal/, pkg/ or anywhere else is covered without
+# editing this file.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  product_guards:
+    name: product guards
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Self-test scan_gate's own exit-code contract
+        run: |
+          set -euo pipefail
+          source "$GITHUB_WORKSPACE/.github/scripts/scan-gate.sh"
+          # stderr is discarded per case so the ::error:: lines scan_gate prints
+          # on the expected-failure cases don't become annotations on a green run.
+          expect() { # expect <want-rc> <cmd...>
+            local want=$1 got=0
+            shift
+            scan_gate "self-test" "$@" 2>/dev/null || got=$?
+            if [ "$got" -ne "$want" ]; then
+              echo "::error::scan_gate self-test: '$*' returned $got, want $want." >&2
+              exit 1
+            fi
+          }
+          expect 1 true                        # exit 0: match      -> gate fails
+          expect 0 false                       # exit 1: no match   -> gate passes
+          expect 1 sh -c 'exit 2'              # exit 2: tool error -> gate fails
+          expect 1 scan-gate-self-test-missing # exit 127           -> gate fails
+          echo "OK: scan_gate maps exit 0/1/2/127 to fail/pass/fail/fail."
+
+      - name: Install ripgrep (with PCRE2)
+        run: |
+          set -euo pipefail
+          sudo apt-get update && sudo apt-get install -y ripgrep
+          # The error-body gate needs rg -P. A build without PCRE2 would make
+          # every -P call exit 2; scan_gate would then fail loudly, but say so
+          # here first, with the real cause.
+          rg --pcre2-version
+
+      - name: GOMEMLIMIT must be present, valid, and below the backend app's memory
+        run: |
+          set -euo pipefail
+          # Select the BACKEND app by name — both apps declare
+          # `memory: 128M`, so `name: ((backend-host))` is what
+          # distinguishes it from the `((backend-host))-web` approuter.
+          #
+          # Guard the selector itself first: if a fork renamed or
+          # duplicated the backend app, the yq queries below would
+          # silently return nothing (or the wrong app), so require
+          # exactly one match before reading GOMEMLIMIT off it.
+          matches=$(yq eval '[.applications[] | select(.name == "((backend-host))")] | length' manifest.yml)
+          if [ "$matches" != "1" ]; then
+            echo "::error::manifest.yml must contain exactly one app named '((backend-host))' (found $matches); update this gate's selector if your fork renamed it." >&2
+            exit 1
+          fi
+
+          gomemlimit=$(yq eval '.applications[] | select(.name == "((backend-host))") | .env.GOMEMLIMIT' manifest.yml)
+          memory=$(yq eval '.applications[] | select(.name == "((backend-host))") | .memory' manifest.yml)
+
+          if [ -z "$gomemlimit" ] || [ "$gomemlimit" = "null" ]; then
+            echo "::error::manifest.yml backend app (((backend-host))) is missing GOMEMLIMIT in its env: block." >&2
+            exit 1
+          fi
+
+          if [ "$gomemlimit" = "off" ]; then
+            echo "::error::GOMEMLIMIT='off' disables the soft memory limit entirely; the Go runtime never reacts to container memory pressure. Set it to a byte value below memory: ($memory)." >&2
+            exit 1
+          fi
+
+          # Go runtime GOMEMLIMIT format: decimal byte count with an
+          # optional B/KiB/MiB/GiB/TiB suffix (see `go doc runtime`).
+          # CF's own "M"/"MB"-style suffixes are NOT this format.
+          if ! [[ "$gomemlimit" =~ ^[0-9]+(B|KiB|MiB|GiB|TiB)?$ ]]; then
+            echo "::error::GOMEMLIMIT='$gomemlimit' is not a valid Go runtime GOMEMLIMIT value (decimal byte count with optional B/KiB/MiB/GiB/TiB suffix). A CF-style value like '100M' or '100MB' makes the Go runtime throw 'malformed GOMEMLIMIT' and the app crash-loops on deploy. See \`go doc runtime\`." >&2
+            exit 1
+          fi
+
+          to_bytes() {
+            local val="$1"
+            [[ "$val" =~ ^([0-9]+)(B|KiB|MiB|GiB|TiB)?$ ]] || return 1
+            local raw="${BASH_REMATCH[1]}" unit="${BASH_REMATCH[2]}" mult
+            # Strip leading zeros, then parse base 10: bash reads a
+            # leading-zero numeral (e.g. "08") as octal and aborts on 8/9.
+            local digits="${raw#"${raw%%[!0]*}"}"
+            # Go rejects anything that overflows int64 ("malformed
+            # GOMEMLIMIT"); bash would silently wrap it, so refuse here.
+            [ "${#digits}" -le 18 ] || return 1
+            local num=$((10#${digits:-0}))
+            case "$unit" in
+              ""|B) mult=1 ;;
+              KiB) mult=$((1024)) ;;
+              MiB) mult=$((1024 ** 2)) ;;
+              GiB) mult=$((1024 ** 3)) ;;
+              TiB) mult=$((1024 ** 4)) ;;
+            esac
+            (( num <= 9223372036854775807 / mult )) || return 1
+            echo $((num * mult))
+          }
+
+          if ! gomemlimit_bytes=$(to_bytes "$gomemlimit"); then
+            echo "::error::GOMEMLIMIT='$gomemlimit' is too large (19+ significant digits or overflows int64); the Go runtime rejects overflowing values as 'malformed GOMEMLIMIT'." >&2
+            exit 1
+          fi
+
+          sixteen_mib=$((16 * 1024 * 1024))
+          if [ "$gomemlimit_bytes" -lt "$sixteen_mib" ]; then
+            echo "::error::GOMEMLIMIT='$gomemlimit' ($gomemlimit_bytes bytes) is below 16MiB, which is too tight to be an intentional limit." >&2
+            exit 1
+          fi
+
+          # CF manifest memory units: accept every unit CF's own docs
+          # allow — M/G (and lowercase m/g), each with an optional
+          # trailing "B"/"b" (MB, GB, mb, gb, ...). CF treats all of
+          # these as MiB/GiB, never decimal MB/GB.
+          if ! [[ "$memory" =~ ^([0-9]+)([MmGg])[Bb]?$ ]]; then
+            echo "::error::manifest.yml backend app memory='$memory' is not in the expected CF format (a number followed by M/MB or G/GB, any case)." >&2
+            exit 1
+          fi
+          # Base 10: same leading-zero-as-octal pitfall as GOMEMLIMIT above.
+          mem_num=$((10#${BASH_REMATCH[1]}))
+          mem_unit="${BASH_REMATCH[2]}"
+          case "$mem_unit" in
+            [Mm]) memory_bytes=$((mem_num * 1024 * 1024)) ;;
+            [Gg]) memory_bytes=$((mem_num * 1024 * 1024 * 1024)) ;;
+          esac
+
+          if [ "$gomemlimit_bytes" -ge "$memory_bytes" ]; then
+            echo "::error::GOMEMLIMIT='$gomemlimit' ($gomemlimit_bytes bytes) is not below manifest.yml's memory: $memory ($memory_bytes bytes). Lower GOMEMLIMIT, or raise memory: too and keep it in step (roughly the same ~80% ratio, see README)." >&2
+            exit 1
+          fi
+
+          echo "OK: GOMEMLIMIT=$gomemlimit ($gomemlimit_bytes bytes) is valid and below memory: $memory ($memory_bytes bytes)."
+
+      - name: No WARN-level log calls — template policy is INFO or DEBUG
+        run: |
+          set -euo pipefail
+          # This repo follows Dave Cheney's two-levels discipline
+          # (https://dave.cheney.net/2015/11/05/lets-talk-about-logging):
+          # INFO for useful operational output, DEBUG for developer-
+          # only context. No WARN — either it's an error and gets
+          # returned, or it's information and gets logged as INFO.
+          #
+          # The pattern covers slog.Warn and slog.WarnContext, the
+          # Warnf/Warnln/Warnw/Warning spellings of other loggers, and
+          # slog.LevelWarn, which is how slog.Log(ctx, slog.LevelWarn, ...)
+          # writes a warning without calling any Warn method. The first
+          # version matched only `\.Warn\(` and so never saw WarnContext.
+          #
+          # Every *.go file, tests included. README and docs/ are not
+          # scanned because prose legitimately discusses Warn when
+          # explaining the policy.
+          source "$GITHUB_WORKSPACE/.github/scripts/scan-gate.sh"
+          PATTERN='\.Warn(?:ing)?(?:Context|f|ln|w)?\(|\bLevelWarn\b'
+          GLOBS=(--glob '*.go' --glob '!vendor/**' --glob '!node_modules/**')
+          gate_positive_control "WARN gate" 'slog.WarnContext(ctx, "x")' rg -P -e "$PATTERN"
+          gate_positive_control "WARN gate" 'slog.Log(ctx, slog.LevelWarn, "x")' rg -P -e "$PATTERN"
+          gate_scope_nonempty "WARN gate" rg --files --hidden --no-ignore-vcs "${GLOBS[@]}" .
+          scan_gate "This repo does not log at WARN (no Warn/WarnContext/LevelWarn). Elevate to a returned error, or demote to INFO/DEBUG. See README §'Logging in two levels'." \
+            rg -n -P --hidden --no-ignore-vcs "${GLOBS[@]}" -e "$PATTERN" .
+
+      - name: Error bodies must not be hand-rolled, and must not carry err.Error()
+        run: |
+          set -euo pipefail
+          # Every error a client sees goes through the envelope:
+          # ginpingo.AbortError on gin routes, a huma error constructor
+          # with ONLY a user-safe message on huma routes. err.Error() can
+          # carry SAP internals, hostnames and field names the caller never
+          # sent; the underlying error belongs in AbortError's last
+          # parameter (logged server-side), never in the body.
+          #
+          # GLOBS is a bash ARRAY, never a string: an unquoted "$GLOBS"
+          # string is word-split and pathname-expanded, so a downstream copy
+          # of this gate handed rg a directory as its pattern, rg exited 2,
+          # and the step passed on every violation. "${GLOBS[@]}" reaches rg
+          # as exactly these arguments, and scan_gate turns exit 2 into a
+          # failure.
+          #
+          # Test files are excluded from ALL four patterns, consistently:
+          # tests build stub backends with http.Error(w, err.Error(), ...)
+          # and assert that err.Error() does NOT reach a client.
+          #
+          # The patterns are PCRE2 (-P) with -U, so a call spread over
+          # several lines is one match, and they parse Go's call syntax
+          # just far enough to stay inside one call: balanced (), {} and
+          # string literals (DEF below). A plain `.{0,300}?` span would run
+          # across statements and fire on unrelated code.
+          #
+          # KNOWN BLIND SPOTS, stated so the coverage is not read as wider
+          # than it is:
+          #   - err.Error() assigned to a variable first, then passed on.
+          #   - a body struct with an Error field written via c.JSON.
+          #   - fmt.Errorf/fmt.Sprint(err) building the message without
+          #     calling .Error().
+          #   - huma.WriteErr and custom huma.NewError overrides.
+          #   - writers called through a helper defined elsewhere.
+          #
+          # THE ONE EXCEPTION is a go-playground/validator message from
+          # ShouldBindJSON, which describes the client's own input (README
+          # §"Return errors with a stable envelope"). It is allowed only on
+          # a line that ends with the marker comment
+          #   // product-guards: validator-message
+          # so every use is visible in review. examples/invoicesync and
+          # examples/adtcheckrun carry it.
+          source "$GITHUB_WORKSPACE/.github/scripts/scan-gate.sh"
+          GLOBS=(--glob '*.go' --glob '!*_test.go' --glob '!vendor/**' --glob '!node_modules/**')
+          FLAGS=(-n -U -P --hidden --no-ignore-vcs)
+          DEF='(?(DEFINE)(?<str>"(?:[^"\\\n]|\\.)*"|`[^`]*`)(?<par>\((?:[^()"`]|(?&str)|(?&par))*\))(?<brc>\{(?:[^{}"`]|(?&str)|(?&brc))*\})(?<arg>(?:[^,(){}"`]|(?&str)|(?&par)|(?&brc))+))'
+
+          # 1. A hand-rolled envelope: an "error" key at the top level of a
+          #    gin.H or map[string]any literal.
+          P_ENVELOPE="${DEF}"'(?:gin\.H|map\[string\](?:any|interface\{\}))\{(?:[^{}"`]|(?&str)|(?&brc))*?"error"\s*:'
+          # 2. Writers that only ever produce a hand-rolled error body:
+          #    http.Error (text/plain, no envelope) and AbortWithStatusJSON
+          #    (what ginpingo.AbortError calls internally; nothing in this
+          #    repo needs it directly).
+          P_RAW="${DEF}"'(?:\bhttp\.Error|\.AbortWithStatusJSON)\('
+          # 3. .Error() anywhere inside the arguments of a client writer:
+          #    gin's writers, http.Error, ginpingo.AbortError and every huma
+          #    error constructor.
+          P_ERRMSG="${DEF}"'(?:\.(?:JSON|IndentedJSON|PureJSON|AsciiJSON|SecureJSON|JSONP|AbortWithStatusJSON|String|XML|YAML|TOML|ProtoBuf|Data)|\bhttp\.Error|\bginpingo\.AbortError|\bhuma\.(?:NewError\w*|Error\d{3}\w*))\((?:[^()"`]|(?&str)|(?&par)|\()*?\.Error\(\)(?![^\n]*//\s*product-guards:\s*validator-message)'
+          # 4. huma's variadic leak: huma.Error502BadGateway("msg", err).
+          #    huma's default NewError serialises every extra error into the
+          #    body as {"message": err.Error()}, so this leaks without
+          #    err.Error() appearing in the code. A huma error constructor
+          #    takes only its message (NewError: status + message).
+          P_HUMAEXTRA="${DEF}"'\bhuma\.(?:Error\d{3}\w*\(\s*(?&arg)|NewError\(\s*(?&arg)\s*,\s*(?&arg)|NewErrorWithContext\(\s*(?&arg)\s*,\s*(?&arg)\s*,\s*(?&arg))\s*,'
+
+          fail=0
+          gate_scope_nonempty "error-body gate" rg --files --hidden --no-ignore-vcs "${GLOBS[@]}" . || fail=1
+          gate_positive_control "error-body gate (envelope)" $'c.JSON(500, gin.H{\n\t"status": 1,\n\t"error": "x",\n})' rg -U -P -e "$P_ENVELOPE" || fail=1
+          gate_positive_control "error-body gate (raw writer)" 'http.Error(w, "x", 500)' rg -U -P -e "$P_RAW" || fail=1
+          gate_positive_control "error-body gate (err.Error)" $'ginpingo.AbortError(c, 500, btpingo.CodeInternal,\n\tfmt.Sprint("x", err.Error()), err)' rg -U -P -e "$P_ERRMSG" || fail=1
+          gate_positive_control "error-body gate (huma extra)" 'return nil, huma.Error502BadGateway("upstream refused", err)' rg -U -P -e "$P_HUMAEXTRA" || fail=1
+
+          scan_gate "Hand-rolled error body. Use ginpingo.AbortError (gin) or a huma error constructor with a user-safe message (huma) so every failure carries the same envelope. See CLAUDE.md 'Forbidden patterns'." \
+            rg "${FLAGS[@]}" "${GLOBS[@]}" -e "$P_ENVELOPE" . || fail=1
+          scan_gate "http.Error / AbortWithStatusJSON write an error body outside the envelope. Use ginpingo.AbortError." \
+            rg "${FLAGS[@]}" "${GLOBS[@]}" -e "$P_RAW" . || fail=1
+          scan_gate "err.Error() (or another .Error()) is reaching a client. Pass a user-safe message; give the error to ginpingo.AbortError's last parameter so it is logged server-side. A go-playground/validator message may pass, marked with '// product-guards: validator-message' on its line." \
+            rg "${FLAGS[@]}" "${GLOBS[@]}" -e "$P_ERRMSG" . || fail=1
+          scan_gate "A huma error constructor was given more than its user-safe message. huma serialises every extra error into the response body, so this leaks without err.Error() appearing in your code. Pass only the message; log the cause separately." \
+            rg "${FLAGS[@]}" "${GLOBS[@]}" -e "$P_HUMAEXTRA" . || fail=1
+          exit "$fail"
+
+      - name: Handlers must depend on btpingo interfaces, not *btpingo.Service
+        run: |
+          set -euo pipefail
+          # Handlers and wiring reach btpingo only through its interfaces
+          # (OnPremCaller, OnPremMutator, JWTValidator) — never through the
+          # concrete *btpingo.Service. The one exception is
+          # cmd/server/main.go's construction seam, where main() calls
+          # btpingo.NewService and hands svc into buildRouter as
+          # OnPremCaller / OnPremMutator.
+          #
+          # Scope: every *.go file except that one. The first version
+          # scanned only `examples cmd`, so a fork with its handlers in
+          # internal/ (the usual Go layout) was not guarded at all.
+          source "$GITHUB_WORKSPACE/.github/scripts/scan-gate.sh"
+          PATTERN='\*btpingo\.Service\b'
+          GLOBS=(--glob '*.go' --glob '!cmd/server/main.go' --glob '!vendor/**' --glob '!node_modules/**')
+          gate_positive_control "*btpingo.Service gate" 'func Handler(svc *btpingo.Service) {}' rg -e "$PATTERN"
+          gate_scope_nonempty "*btpingo.Service gate" rg --files --hidden --no-ignore-vcs "${GLOBS[@]}" .
+          scan_gate "Handlers/wiring must depend on btpingo interfaces (OnPremCaller / OnPremMutator / JWTValidator), not *btpingo.Service directly. See https://pkg.go.dev/github.com/hochfrequenz/btpingo for the library-intent surface (doc.go)." \
+            rg -n --hidden --no-ignore-vcs "${GLOBS[@]}" -e "$PATTERN" .
+
+      - name: Every manifest.yml ((var)) must have a value in vars.example.yml and deploy.yml
+        run: |
+          set -euo pipefail
+          # `cf push --vars-file vars.yml` resolves every ((placeholder))
+          # up front and aborts the WHOLE push with "Expected to find
+          # variables: ..." if one is missing. A manifest that grows a var
+          # without vars.example.yml growing a key breaks the documented
+          # recipe (README §Deployment), and nothing else in CI notices.
+          #
+          # deploy.yml is checked too: it writes its own vars.yml from a
+          # heredoc and never reads vars.example.yml, so a missing key there
+          # stays green until the next release dies at `cf push`. That check
+          # is weaker: it accepts any `name: value` line anywhere in the
+          # workflow.
+          #
+          # The value must be non-empty: a bare `key:` satisfies cf's
+          # placeholder resolution and interpolates null, a silently wrong
+          # deploy rather than a loud one.
+          #
+          # The var list is captured into a variable first. A failing grep
+          # inside a `for v in $(...)` word list does not trip set -e; the
+          # loop would run zero times and pass.
+          rc=0
+          vars=$(grep -o '((\([A-Za-z0-9_.-]*\)))' manifest.yml | tr -d '()' | sort -u) || rc=$?
+          if [ "$rc" -ge 2 ]; then
+            echo "::error::scan tool failed (exit $rc): grep -o '((...))' manifest.yml — treating as a gate failure, not a clean tree." >&2
+            exit 1
+          fi
+          if [ -z "$vars" ]; then
+            echo "::notice::manifest.yml uses no ((vars)); nothing to check."
+            exit 0
+          fi
+          missing=0
+          for v in $vars; do
+            for f in vars.example.yml .github/workflows/deploy.yml; do
+              # Escape the dots ((creds.password) is valid cf syntax) so the
+              # var name is matched literally.
+              key=${v//./\\.}
+              if ! grep -qE "^[[:space:]]*${key}:[[:space:]]*[^[:space:]]" "$f"; then
+                echo "::error::manifest.yml uses ((${v})) but ${f} has no non-empty '${v}:' key. Add it, or cf push --vars-file fails with 'Expected to find variables: ${v}'." >&2
+                missing=1
+              fi
+            done
+          done
+          [ "$missing" -eq 0 ]
+          echo "OK: every manifest.yml var ($(echo $vars)) has a value in vars.example.yml and deploy.yml."
+
+      - name: golangci-lint must be pinned to one version everywhere
+        run: |
+          set -euo pipefail
+          # golangci-lint.yml and deploy.yml's gate job both run
+          # golangci/golangci-lint-action with a `version:` input.
+          # Dependabot bumps the action (@vN) but never that input, so the
+          # two pins drift apart unnoticed. The pin decides which Go built
+          # the linter; a stale one fails a release with "Go language
+          # version used to build golangci-lint is lower than the targeted
+          # Go version" — in the release-only copy, at release time.
+          #
+          # Rule: every golangci-lint-action step carries a version: input,
+          # and all of them are equal.
+          shopt -s nullglob
+          files=(.github/workflows/*.yml .github/workflows/*.yaml)
+          # awk: after a step that uses golangci-lint-action, take the
+          # first `version:` before the next `- ` list item (the next step)
+          # and print it, or MISSING if there is none.
+          pins=$(awk '
+            function flush() { if (open) { print FILENAME ": " (ver == "" ? "MISSING" : ver) } open = 0; ver = "" }
+            FNR == 1 { flush() }
+            /^[[:space:]]*-[[:space:]]/ { flush() }
+            /^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*golangci\/golangci-lint-action/ { open = 1; ver = ""; next }
+            open && ver == "" && /^[[:space:]]*version:/ { v = $0; sub(/^[[:space:]]*version:[[:space:]]*/, "", v); sub(/[[:space:]]*#.*$/, "", v); ver = v }
+            END { flush() }
+          ' "${files[@]}" | tr -d "\"'")
+          echo "$pins"
+          if [ -z "$pins" ]; then
+            echo "::error::No golangci/golangci-lint-action step found in .github/workflows; this gate has nothing to compare. Update or remove it deliberately." >&2
+            exit 1
+          fi
+          if grep -q ': MISSING$' <<<"$pins"; then
+            echo "::error::A golangci-lint-action step has no version: input, so it runs whatever is latest. Pin it to the same version as the others." >&2
+            exit 1
+          fi
+          distinct=$(sed 's/^.*: //' <<<"$pins" | sort -u)
+          if [ "$(wc -l <<<"$distinct")" -ne 1 ]; then
+            echo "::error::golangci-lint is pinned to different versions: $(echo $distinct). Bump every version: input together." >&2
+            exit 1
+          fi
+          echo "OK: golangci-lint pinned to $distinct in every workflow."
+
+      - name: xs-security.json redirect-uris must stay empty in the repo
+        run: |
+          set -euo pipefail
+          # README §"5a Update XSUAA redirect URIs" tells the deployer to
+          # edit redirect-uris locally, run `cf update-service go-xsuaa
+          # -c xs-security.json`, and then `git restore xs-security.json`
+          # so the deploy-specific URL never lands in a commit.
+          # `redirect-uris` lives inside the XSUAA service-instance, not
+          # in the repo's snapshot of xs-security.json — by convention
+          # the file in the repo stays `[]`, one edit per deploy, never
+          # committed.
+          #
+          # This gate catches the "forgot to restore" mistake. Without
+          # it, a single tainted commit would silently propagate a
+          # deploy-specific URL into every downstream fork's starting
+          # state.
+          count=$(jq '."oauth2-configuration"."redirect-uris" | length' xs-security.json)
+          if [ "$count" -ne 0 ]; then
+            echo "::error::xs-security.json has $count redirect-uris committed; expected []." >&2
+            echo "::error::Fix: git restore xs-security.json (then re-run cf update-service if needed)." >&2
+            echo "::error::See README §'5a Update XSUAA redirect URIs' for the full edit-then-restore lifecycle." >&2
+            exit 1
+          fi
+
+      - name: CLAUDE.md must exist at repo root
+        run: |
+          set -euo pipefail
+          # CLAUDE.md is the project's AI-orientation entry point —
+          # rules + pointers an AI assistant reads on every prompt to
+          # stay on-rails. Forks that strip it lose the safety net for
+          # AI-assisted handler authoring (especially relevant where
+          # the fork-author leans on AI to bridge a Go-fluency gap).
+          if [ ! -f CLAUDE.md ]; then
+            echo "::error::CLAUDE.md missing from repo root." >&2
+            echo "::error::This file is the project's AI-orientation entry point — see README §'Using this repo as a template'." >&2
+            exit 1
+          fi
