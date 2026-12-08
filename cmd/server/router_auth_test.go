@@ -20,10 +20,12 @@ import (
 // (/healthz, /version, /readyz) are the only routes registered on r
 // directly, before the api := r.Group("/api") + api.Use(authMW) line.
 var publicRoutes = map[string]bool{
-	"GET /healthz": true,
-	"GET /version": true,
-	"GET /readyz":  true,
-	"HEAD /readyz": true,
+	"GET /healthz":  true,
+	"GET /version":  true,
+	"GET /readyz":   true,
+	"HEAD /readyz":  true,
+	"HEAD /healthz": true,
+	"HEAD /version": true,
 }
 
 // Test_RouterAllowList_AuthGated asserts every route buildRouter mounts,

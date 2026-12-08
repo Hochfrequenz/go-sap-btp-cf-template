@@ -44,10 +44,12 @@ type AppConfig struct {
 	// Module is the Go module path — exactly what ends up in go.mod
 	// and in every Go import statement.
 	Module string `yaml:"module"`
-	// Title and Version identify the generated OpenAPI document.
-	// Title defaults to Name when left blank — see applyDefaults.
-	Title   string `yaml:"title"`
-	Version string `yaml:"version"`
+	// Title is the title of the generated OpenAPI document. It defaults
+	// to Name when left blank — see applyDefaults. There is no version
+	// field: info.version is the build's release tag (-ldflags), so it
+	// cannot go stale. A leftover app.version in an older config.yml is
+	// ignored.
+	Title string `yaml:"title"`
 }
 
 // ServicesConfig names the three CF service instances the backend
@@ -100,10 +102,6 @@ func (c *Config) applyDefaults() {
 	c.App.Name = strings.TrimSpace(c.App.Name)
 	c.App.Module = strings.TrimSpace(c.App.Module)
 	c.App.Title = strings.TrimSpace(c.App.Title)
-	c.App.Version = strings.TrimSpace(c.App.Version)
-	if c.App.Version == "" {
-		c.App.Version = "0.0.0"
-	}
 	c.Services.XSUAA = strings.TrimSpace(c.Services.XSUAA)
 	c.Services.Destination = strings.TrimSpace(c.Services.Destination)
 	c.Services.Connectivity = strings.TrimSpace(c.Services.Connectivity)

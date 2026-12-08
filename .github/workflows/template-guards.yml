@@ -93,11 +93,10 @@ jobs:
           grep -q '"xsappname": "smoke-test-app"' xs-security.json
           # scripts/smoke-btp.py must default to the new app name.
           grep -q '^DEFAULT_APP = "smoke-test-app"$' scripts/smoke-btp.py
-          # cmd/server/main.go must carry the rewritten OpenAPI title/
-          # version call. The fixture config.yml above sets neither
-          # app.title nor app.version, so title falls back to app.name
-          # ("smoke-test-app") and version falls back to "0.0.0".
-          grep -q 'huma.DefaultConfig("smoke-test-app", "0.0.0")' cmd/server/main.go
+          # cmd/server/main.go must carry the rewritten OpenAPI title.
+          # The fixture config.yml above sets no app.title, so it falls
+          # back to app.name; the version is openAPIVersion() (-ldflags).
+          grep -q 'huma.DefaultConfig("smoke-test-app", openAPIVersion())' cmd/server/main.go
           # The old module path must NOT appear in any Go source in the
           # rewritten tree (outside cmd/apply-config which holds the
           # rewriter's internals and legitimately carries the original

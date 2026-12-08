@@ -200,17 +200,20 @@ func transformGoMod(old []byte, cfg *Config) ([]byte, error) {
 }
 
 func transformServerMainGo(old []byte, cfg *Config) ([]byte, error) {
-	re := regexp.MustCompile(`huma\.DefaultConfig\("(?:\\.|[^"\\])*",\s*"(?:\\.|[^"\\])*"\)`)
+	// Only the title is rewritten. The version argument must be
+	// openAPIVersion() (the -ldflags release tag); a literal there is
+	// rejected rather than silently kept, so it cannot go stale again.
+	re := regexp.MustCompile(`huma\.DefaultConfig\("(?:\\.|[^"\\])*",\s*openAPIVersion\(\)\)`)
 	if !re.Match(old) {
-		return nil, errors.New("cmd/server/main.go: no huma.DefaultConfig call")
+		return nil, errors.New(`cmd/server/main.go: no huma.DefaultConfig("<title>", openAPIVersion()) call`)
 	}
-	// ReplaceAllLiteral, not ReplaceAll: cfg.App.Title / cfg.App.Version
-	// are operator-supplied data, not a replacement template. ReplaceAll
+	// ReplaceAllLiteral, not ReplaceAll: cfg.App.Title
+	// is operator-supplied data, not a replacement template. ReplaceAll
 	// interprets `$1`, `$name` etc. in the replacement as backreferences;
 	// a title like "Cost ${x} $1 API" would silently corrupt into
 	// whatever ${x}/$1 expand to (empty string, for a non-existent
 	// group). ReplaceAllLiteral treats the replacement bytes as-is.
-	replacement := []byte(fmt.Sprintf(`huma.DefaultConfig(%q, %q)`, cfg.App.Title, cfg.App.Version))
+	replacement := []byte(fmt.Sprintf(`huma.DefaultConfig(%q, openAPIVersion())`, cfg.App.Title))
 	return re.ReplaceAllLiteral(old, replacement), nil
 }
 
