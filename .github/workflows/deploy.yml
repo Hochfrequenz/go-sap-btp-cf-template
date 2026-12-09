@@ -28,9 +28,11 @@ env:
   CF_SPACE: dev
   BACKEND_HOST: go-btp-mwe
   DOMAIN: cfapps.eu10.hana.ondemand.com
-  # Which SAP system this deployment talks to. A fork changes both
-  # (README §"Not rewritten - manual fork chores"). These are plain
-  # values, not secrets: nothing in them is sensitive.
+  # The DEFAULT leg: which SAP system this deployment talks to. A fork
+  # changes these (README §"Not rewritten - manual fork chores"); further
+  # legs come from the repository variable EXTRA_DEPLOYMENTS. Plain values,
+  # not secrets: nothing in them is sensitive. Validated by
+  # .github/scripts/plan-deployments.sh before any cf auth.
   SAP_DESTINATION: HF_S4
   # The SAP client, exactly three digits, or empty. Empty sends no
   # sap-client: the SAP system's default client decides, which is what
@@ -75,10 +77,43 @@ jobs:
       - name: gofmt (diff-only, fails on drift)
         run: golangci-lint fmt --diff
 
-  deploy:
-    name: deploy to CF
+  # Plan: which deployments does this release push? The default leg is the
+  # env block above (this repo's own deployment, unchanged); a fork or a
+  # multi-system setup adds legs through the repository variable
+  # EXTRA_DEPLOYMENTS (README §"One binary, several SAP systems"). The
+  # script validates every leg and ACROSS legs (distinct app names, distinct
+  # destinations, shapes) and fails here, before any `cf auth`.
+  plan:
+    name: plan deployments
     needs: gate
     runs-on: ubuntu-latest
+    outputs:
+      deployments: ${{ steps.plan.outputs.deployments }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Validate and plan the deployment legs
+        id: plan
+        env:
+          EXTRA_DEPLOYMENTS: ${{ vars.EXTRA_DEPLOYMENTS }}
+        run: bash .github/scripts/plan-deployments.sh
+
+  deploy:
+    name: deploy (${{ matrix.deployment.name }})
+    needs: [gate, plan]
+    runs-on: ubuntu-latest
+    strategy:
+      # fail-fast: false: a broken push to one SAP system must not abort the
+      # push to another; the legs are independent deployments.
+      fail-fast: false
+      matrix:
+        deployment: ${{ fromJSON(needs.plan.outputs.deployments) }}
+    # The leg's values override the workflow-level env above for this job.
+    # They reach the steps through env, never through ${{ }} in a script.
+    env:
+      BACKEND_HOST: ${{ matrix.deployment.backend_host }}
+      SAP_DESTINATION: ${{ matrix.deployment.sap_destination }}
+      SAP_CLIENT: ${{ matrix.deployment.sap_client }}
+      XSUAA_REQUIRED_SCOPE: ${{ matrix.deployment.xsuaa_required_scope }}
     # CF_USER / CF_PASSWORD must exist as repository secrets: a dedicated
     # technical SAP ID Service user, never a person's account (a personal
     # account breaks every release when that person leaves or changes the
@@ -141,32 +176,6 @@ jobs:
           tar -xzf "$archive" cf8
           sudo install -m 0755 cf8 /usr/local/bin/cf
           cf --version
-
-      # Before cf auth: a wrong value fails here, not as a crash-looping
-      # app after cf push. Mirrors cmd/server's LoadConfig.
-      - name: Validate SAP_DESTINATION and SAP_CLIENT
-        run: |
-          # The destination goes into vars.yml inside double quotes, so it
-          # must be one token without whitespace, quotes, backslash or $.
-          case "$SAP_DESTINATION" in
-            "" | *[[:space:]\"\\$]*)
-              echo "::error::SAP_DESTINATION must be non-empty and contain no whitespace, quote, backslash or dollar sign."
-              exit 1
-              ;;
-          esac
-          case "$XSUAA_REQUIRED_SCOPE" in
-            *[[:space:]\"\\$]*)
-              echo "::error::XSUAA_REQUIRED_SCOPE must be empty or one scope without whitespace, quote, backslash or dollar sign."
-              exit 1
-              ;;
-          esac
-          case "$SAP_CLIENT" in
-            "" | [0-9][0-9][0-9]) ;;
-            *)
-              echo "::error::SAP_CLIENT must be empty or exactly three digits."
-              exit 1
-              ;;
-          esac
 
       - name: cf auth + target
         env:
