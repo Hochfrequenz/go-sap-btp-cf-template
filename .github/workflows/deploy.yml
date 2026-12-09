@@ -137,27 +137,8 @@ jobs:
           TAG: ${{ github.event.release.tag_name }}
           # build-info.sh names a tag checkout after the default branch (no origin/HEAD after checkout)
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        # CGO_ENABLED=0 avoids a C toolchain dependency on the runner
-        # and produces a fully-static binary the binary_buildpack
-        # launches with no glibc version coupling. Same command that
-        # `make build-linux` runs locally — keep them in sync.
-        run: |
-          mkdir -p bin
-          MODULE=$(head -1 go.mod | awk '{print $2}')
-          while IFS='=' read -r key value; do
-            case "$key" in
-              version) VERSION=$value ;;
-              commit) COMMIT=$value ;;
-              branch) BRANCH=$value ;;
-              build_date) BUILD_DATE=$value ;;
-            esac
-          done < <(bash .github/scripts/build-info.sh "$TAG")
-          echo "module=${MODULE} version=${VERSION} commit=${COMMIT} branch=${BRANCH} date=${BUILD_DATE}"
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
-            -ldflags "-X 'main.version=${VERSION}' -X 'main.commit=${COMMIT}' -X 'main.branch=${BRANCH}' -X 'main.buildDate=${BUILD_DATE}'" \
-            -o bin/server ./cmd/server
-          file bin/server
-          ls -lh bin/server
+        # One build recipe for CD, shared with release-assets.yml.
+        run: bash .github/scripts/build-binary.sh
 
       # Exact version, checked against a committed SHA-256: this job holds
       # the CF password, so it is the job where a swapped download matters.

@@ -1,0 +1,55 @@
+name: Release assets
+
+# Fires when a GitHub Release is published and attaches what a deployer
+# needs to `cf push` WITHOUT a Go toolchain, a checkout or a fork of this
+# pipeline (README §"One binary, several SAP systems"):
+#
+#   server          the static linux/amd64 binary (same build as deploy.yml)
+#   manifest.yml    the tag's manifest
+#   xs-security.json
+#   vars.example.yml
+#   SHA256SUMS      checksums of the four files above
+#
+# SHA256SUMS lives in the same release as the files, so it detects
+# corruption in transit, NOT tampering: whoever can replace a file can
+# replace the checksum file. Treat it as an integrity check, not a
+# signature.
+on:
+  release:
+    types: [published]
+
+# Read by default; the single job below raises it to upload assets.
+permissions:
+  contents: read
+
+jobs:
+  assets:
+    name: attach release assets
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # upload release assets, nothing else
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # full history: build-info.sh needs origin/<default branch> to name the branch of a tag checkout
+          fetch-depth: 0
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.27.x
+
+      - name: Build the binary (the same recipe deploy.yml runs)
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: bash .github/scripts/build-binary.sh
+
+      - name: Assemble the assets and their checksums
+        run: bash .github/scripts/assemble-release-assets.sh release-assets
+
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        # --clobber: a re-run of this workflow replaces the files instead of failing.
+        run: gh release upload "$TAG" release-assets/* --clobber --repo "$GITHUB_REPOSITORY"
