@@ -208,17 +208,20 @@ allocated before the heap looks high, and the same request then succeeds or fail
 timing. A count is a memory bound in the unit the server controls.
 
 ```go
-// onPremSlots bounds in-flight memory-heavy on-prem calls of the whole process, so
-// GOMEMLIMIT >= idle heap + cap × 3.5 × response limit.
+// Imports: net/http, sync/atomic, github.com/hochfrequenz/btpingo and .../humapingo.
+
+// slots bounds in-flight memory-heavy on-prem calls of the whole process, so
+// GOMEMLIMIT >= idle heap + max × 3.5 × response limit.
 type slots struct {
-    max, cur atomic.Int64
+    limit int64 // set once at startup, from configuration
+    cur   atomic.Int64
 }
 
 // tryAcquire never waits.
 func (s *slots) tryAcquire() bool {
     for {
         cur := s.cur.Load()
-        if cur >= s.max.Load() {
+        if cur >= s.limit {
             return false
         }
         if s.cur.CompareAndSwap(cur, cur+1) {
@@ -227,30 +230,67 @@ func (s *slots) tryAcquire() bool {
     }
 }
 
-func (s *slots) release() { s.cur.Add(-1) }
+func (s *slots) release() {
+    if s.cur.Add(-1) < 0 { // a negative count would silently raise the limit
+        panic("slots released more than acquired")
+    }
+}
 
 const codeTooManyRequests btpingo.ErrorCode = "too_many_requests"
+
+// retryAfterSeconds is advice: roughly how long one full page takes.
+// Measure it; 3 is a placeholder.
+const retryAfterSeconds = "3"
 
 // in a huma handler, after every check that can refuse without calling SAP:
 if !limiter.tryAcquire() {
     return nil, humapingo.Error(ctx, http.StatusTooManyRequests, codeTooManyRequests,
         "this instance is serving as many large reads as it allows; retry after the Retry-After seconds").
-        WithHeader("Retry-After", "3")
+        WithHeader("Retry-After", retryAfterSeconds)
 }
-defer limiter.release()
 ```
+
+`humapingo.Error` accepts any `btpingo.ErrorCode`. If huma itself can raise a 429 in your API,
+map its code with `humapingo.WithStatusCode` for `humapingo.Install`, because the default for an
+unlisted status is `invalid_request`.
 
 Where the slot is taken and released matters:
 
 - **Take it after every check that can refuse without SAP** (authentication, scope, validation,
   allow-lists). A bad request then still gets its 4xx rather than a 429, and an unauthenticated
   flood never holds a slot.
-- **Release it after the response is written, not when the SAP call returns.** The decoded page and
+- **Release it after the response is written, not when the handler returns.** The decoded page and
   its re-encoded body are both alive while the response is written, which is about as large as the
-  decode peak. A `defer` in the handler releases before huma encodes the returned value; hold the
-  slot in a huma operation middleware (`huma.Operation.Middlewares`) that defers the release around
-  `next(ctx)`, so binding, handler and response write are covered, a panic or a vanished client
-  still releases, and a slot count that goes negative is a bug worth a `panic`.
+  decode peak, and huma encodes a handler's return value only after the handler has returned, so a
+  `defer` in the handler releases too early. Put a **lease** on the context in a huma operation
+  middleware (`huma.Operation.Middlewares`) that releases it in a `defer` around `next(ctx)`; the
+  handler takes the slot into the lease, after its own checks. That ordering matters: a middleware
+  runs before huma binds and validates the input, so acquiring in the middleware itself would answer
+  a malformed request with a 429 instead of its 422. The `defer` also releases on a panic and on a
+  client that went away.
+
+  ```go
+  type lease struct{ held bool }
+  type leaseKey struct{}
+
+  func slotMiddleware(l *slots) func(huma.Context, func(huma.Context)) {
+      return func(ctx huma.Context, next func(huma.Context)) {
+          ls := &lease{}
+          defer func() {
+              if ls.held {
+                  l.release()
+              }
+          }()
+          next(huma.WithContext(ctx, context.WithValue(ctx.Context(), leaseKey{}, ls)))
+      }
+  }
+
+  // in the handler, instead of the defer above: take the slot into the lease.
+  ls := ctx.Value(leaseKey{}).(*lease)
+  if !limiter.tryAcquire() { /* the 429 from above */ }
+  ls.held = true
+  ```
+
 - **Do not limit health, readiness or capability routes.** A busy instance must never be restarted
   by its own health check.
 - Pick a `Retry-After` from how long a full page takes, not a round number. Document the `429` and
@@ -260,6 +300,7 @@ Where the slot is taken and released matters:
 request context so a waiting request still honours cancellation:
 
 ```go
+// GOMEMLIMIT >= idle heap + cap(onPremSlots) × 3.5 × response limit.
 var onPremSlots = make(chan struct{}, 16)
 
 func acquire(ctx context.Context) (release func(), err error) {
@@ -281,7 +322,8 @@ returns `context.Canceled` without a slot, option A that the `n+1`-th gets the 4
 
 **Size the limit from a measured peak, not from `cf app`.** One downstream product measured about
 19.6 MiB in flight for a full page with a runtime-instrumented unit test; for a page of a wide
-table at the 10 MiB response cap it uses 25 MiB as a planning figure (reasoned, not measured). With
+table at the 10 MiB response cap it uses 25 MiB as a planning figure (reasoned, not measured). This
+is a different sizing basis from the 3.5× rule above (a measured or planning peak per request instead of the cap times a factor). With
 a limit of 3 that is 3 × 25 MiB against `GOMEMLIMIT=100MiB` in a 128M container. A live load test
 of a wide page was still outstanding there, so treat such a default as a hypothesis. `cf app`
 samples memory every few tens of seconds and misses a peak that lasts seconds: a reading smaller
