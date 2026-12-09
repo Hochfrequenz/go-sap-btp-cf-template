@@ -1222,7 +1222,9 @@ gh release download vX.Y.Z --repo <owner>/<repo>      # the five files
 sha256sum -c SHA256SUMS                               # integrity check, see below
 mkdir bin && mv server bin/server && chmod +x bin/server
 cp vars.example.yml vars.yml                          # edit: backend-host, domain, sap-destination, sap-client, xsuaa-required-scope
-cf create-service xsuaa application go-xsuaa -c xs-security.json   # first deploy only
+cf create-service xsuaa application go-xsuaa -c xs-security.json   # first deploy only: the three
+cf create-service destination lite go-dest                         # service instances the manifest binds
+cf create-service connectivity lite go-cc                          # (see Deployment, step 2)
 cf push <backend-host> -f manifest.yml --vars-file vars.yml
 ```
 
