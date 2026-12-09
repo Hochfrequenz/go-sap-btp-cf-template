@@ -211,7 +211,7 @@ timing. A count is a memory bound in the unit the server controls.
 // Imports: net/http, sync/atomic, github.com/hochfrequenz/btpingo and .../humapingo.
 
 // slots bounds in-flight memory-heavy on-prem calls of the whole process, so
-// GOMEMLIMIT >= idle heap + max × 3.5 × response limit.
+// GOMEMLIMIT >= idle heap + limit × 3.5 × response limit.
 type slots struct {
     limit int64 // set once at startup, from configuration
     cur   atomic.Int64
@@ -285,7 +285,8 @@ Where the slot is taken and released matters:
       }
   }
 
-  // in the handler, instead of the defer above: take the slot into the lease.
+  // in the handler (needs slotMiddleware on the operation, else this assertion panics;
+  // imports: context and huma): take the slot into the lease.
   ls := ctx.Value(leaseKey{}).(*lease)
   if !limiter.tryAcquire() { /* the 429 from above */ }
   ls.held = true
@@ -323,7 +324,8 @@ returns `context.Canceled` without a slot, option A that the `n+1`-th gets the 4
 **Size the limit from a measured peak, not from `cf app`.** One downstream product measured about
 19.6 MiB in flight for a full page with a runtime-instrumented unit test; for a page of a wide
 table at the 10 MiB response cap it uses 25 MiB as a planning figure (reasoned, not measured). This
-is a different sizing basis from the 3.5× rule above (a measured or planning peak per request instead of the cap times a factor). With
+is a different sizing basis from the 3.5× rule above (a measured or planning peak per request
+instead of the cap times a factor). With
 a limit of 3 that is 3 × 25 MiB against `GOMEMLIMIT=100MiB` in a 128M container. A live load test
 of a wide page was still outstanding there, so treat such a default as a hypothesis. `cf app`
 samples memory every few tens of seconds and misses a peak that lasts seconds: a reading smaller
