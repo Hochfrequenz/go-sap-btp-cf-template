@@ -25,11 +25,11 @@ import (
 // SAP's XML is consumed and parsed inside the handler, never emitted at
 // the client boundary:
 //
-//	GET  /api/adt-discovery  huma-style: typed Input/Output, appears in the OpenAPI spec.
-//	POST /api/adt-checkrun   gin-style: raw c.ShouldBindJSON, does NOT appear in the OpenAPI spec.
+//	GET  /api/adt-discovery  typed Input/Output, appears in the OpenAPI spec.
+//	POST /api/adt-checkrun   huma-style too: typed JSON body, claims through the request context.
 func registerRoutes(hapi huma.API, api *gin.RouterGroup, caller btpingo.OnPremCaller, mutator btpingo.OnPremMutator, destination string) {
 	adtdiscovery.Register(hapi, caller, destination)
-	adtcheckrun.Register(api, mutator, destination)
+	adtcheckrun.Register(hapi, mutator, destination)
 }
 
 // readinessProbe is the /readyz probe: the cheapest read-only call that

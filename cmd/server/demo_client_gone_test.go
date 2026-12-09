@@ -68,7 +68,7 @@ var clientGoneRoutes = []struct {
 	name, method, path, body string
 }{
 	{"huma adt-discovery", http.MethodGet, "/api/adt-discovery", ""},
-	{"gin adt-checkrun", http.MethodPost, "/api/adt-checkrun", `{"object_uri":"/sap/bc/adt/oo/classes/cl_abap_syntax"}`},
+	{"huma adt-checkrun", http.MethodPost, "/api/adt-checkrun", `{"object_uri":"/sap/bc/adt/oo/classes/cl_abap_syntax"}`},
 }
 
 func serveGone(t *testing.T, caller scriptedCaller, method, path, body string,

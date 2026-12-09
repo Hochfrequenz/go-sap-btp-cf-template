@@ -46,10 +46,11 @@ func (stubReady) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 }
 
 // Test_RouterAllowList pins the exact set of routes buildRouter mounts.
-// It walks the REAL gin route table (r.Routes()), not the OpenAPI document —
-// POST /api/adt-checkrun is gin-registered and appears in no OpenAPI spec,
-// so an OpenAPI-only assertion would be blind to it. It covers the root
-// router too: a demo mounted on the root sits outside the JWT middleware
+// It walks the REAL gin route table (r.Routes()), not the OpenAPI document,
+// so a route registered directly on gin, which no OpenAPI spec lists, cannot
+// slip past it (Test_EveryAPIRouteIsInTheOpenAPIDocument covers the other
+// direction: huma is the default, a gin-only /api route needs a reason). It
+// covers the root router too: a demo mounted on the root sits outside the JWT middleware
 // entirely, the worse case.
 //
 // A fork that consciously mounts a new route adds it to want and the gate

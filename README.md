@@ -240,27 +240,30 @@ Three things to pin down in SAP terms before you write Go code:
 
 ---
 
-### Anchor 2: in this repo: the Gin handler
+### Anchor 2: in this repo: the handler
 
 A handler is four mechanical steps:
 
 1. **Register the route** in `cmd/server/main.go`'s `buildRouter`. Anything on the `api` group is already behind XSUAA JWT validation.
-2. **(optional) Read the authenticated user** from the validated JWT claims the middleware dropped into the Gin context.
+2. **(optional) Read the authenticated user** from the request context: `callerContext` in `cmd/server` copies the validated JWT claims there, and `caller.UserName(ctx)` / `caller.Claims(ctx)` (package `internal/caller`) read them in a huma handler.
 3. **Call on-prem** via `svc.CallOnPremise` — one function call runs the whole three-leg dance.
 4. **Shape the response** back to the caller (stream, transform, wrap, whatever your product wants).
 
 #### Step 1: register the route.
 
+**Every `/api` route is a huma route**, so the OpenAPI document at `/api/openapi.json` is complete by construction and generated clients see every field. Register yours in `registerRoutes` (`cmd/server/demos.go`):
+
 ```go
-// In buildRouter, next to api.GET("/me", ...):
-api.POST("/invoice-sync", invoiceSyncHandler(svc))
+adtcheckrun.Register(hapi, mutator, destination) // POST /api/adt-checkrun: typed JSON in and out, claims through the context
 ```
+
+A gin handler is the justified exception, for a response huma cannot model (for example a stream, or `invoicesync` below, which relays SAP's bytes verbatim). Register it on the `api` group and add it **with its reason** to `ginOnlyAPIRoutes` in `cmd/server/openapi_coverage_test.go`; `Test_EveryAPIRouteIsInTheOpenAPIDocument` fails for any `/api` route that is neither a huma operation nor listed there. Note that huma names a schema after its Go type, so two huma handler packages must not both export a type called `Response` (huma panics at registration on the duplicate name); give yours distinct names, as `adtcheckrun.CheckRunResponse` does.
 
 Writes on api already go through requireJSONBody (see [JSON-only writes](#json-only-writes)), so a write handler's body is declared as JSON; it still needs the binding/validation below.
 
 #### Steps 2–4: the handler.
 
-The full, typed, compileable example lives at [**`examples/invoicesync/handler.go`**](examples/invoicesync/handler.go) - read that file for the complete pattern (request type with validation tags, `svc.CallOnPremise` call, response streaming).
+The default huma handler is [**`examples/adtcheckrun/handler.go`**](examples/adtcheckrun/handler.go) (typed request with schema tags, claims from the context, errors through `humapingo.Error`). The sketch below is the **gin exception**: [**`examples/invoicesync/handler.go`**](examples/invoicesync/handler.go) - read that file for the complete pattern (request type with validation tags, `svc.CallOnPremise` call, response streaming).
 
 Here's a mental model-size sketch of what the file contains:
 
@@ -683,16 +686,12 @@ The OpenAPI operation, request/response schemas, and validation rules are derive
 Add a field with `required:"true" enum:"EUR,USD,GBP"` and the spec carries that constraint, and huma enforces it, answering **422** before your handler runs.
 huma validates with **its own JSON Schema tags** (`required`, `enum`, `pattern`, `minLength`, `maxLength`, `minimum`, `maximum`, `format`, `minItems`, `uniqueItems`, …), never with go-playground/validator: a `binding:` or `validate:` tag on a huma input struct compiles, reads well and **checks nothing**. See [Validate and sanitise](#validate-and-sanitise-at-the-gin-layer-not-in-sap) for both frameworks.
 
-**Two handler styles ship in this repo today.** `adtdiscovery` is huma-style (above).
-`adtcheckrun` and `invoicesync` stay gin-style (`func(c *gin.Context)`) - they read `jwtClaims` from the gin context map for their audit log, and surfacing that to a `context.Context`-only huma handler needs a small adapter tracked as follow-up.
-Both can coexist on the same router group; pick one per handler — never mix the two styles in a single endpoint.
+**huma is the default for every `/api` route, mutating ones included.** `adtdiscovery` (GET) and `adtcheckrun` (POST, reads the caller's user name from the context) are huma handlers; so is `GET /api/me`. A fork that wants a gin route for a stream registers it on the group and lists it in `ginOnlyAPIRoutes` with the reason. Never mix the two styles in a single endpoint.
 
-| Need                                                                                                                | Pick              | Why                                                                                                                                         |
-| ------------------------------------------------------------------------------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| Read-only (GET) and you want OpenAPI 3.1 / interactive docs coverage                                                | **huma**          | The route auto-appears in `/openapi.json`; no manual spec wiring.                                                                           |
-| Mutating (POST / PUT / DELETE / PATCH) and you need `user_name` (or any other claim) from the JWT for audit logging | **gin**           | `c.MustGet(ginpingo.ClaimsContextKey)` is on the hot path; `ginpingo.AbortError` carries the typed envelope.                                |
-| Mutating without claim access                                                                                       | **gin** (default) | Consistent with the two existing mutating examples; gin and huma routes answer errors with the same envelope, so this is a matter of style. |
-| Tied — could go either way                                                                                          | **gin**           | Matches more existing examples (2 of 3); easier for fork-authors to consistency-check against the canonical patterns.                       |
+| Need                                                                                                | Pick                | Why                                                                                                                                                                   |
+| --------------------------------------------------------------------------------------------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Any route with a typed JSON request and response (GET, POST, PUT, DELETE, PATCH)                    | **huma** (default)  | The route is in `/api/openapi.json`; schema tags validate (422); claims come from `caller.UserName(ctx)` / `caller.Claims(ctx)`; errors go through `humapingo.Error`. |
+| A response huma cannot model: a stream (NDJSON, `DataFromReader`), or SAP bytes relayed as they are | **gin** (exception) | `c.DataFromReader` streams without buffering. Describe it by hand in the document if clients need it, and list it in `ginOnlyAPIRoutes` with the reason.              |
 
 > **Error envelope.** huma routes and gin routes answer errors in one shape, `btpingo.ErrorEnvelope` (`{"error":{"code":"upstream_unreachable","message":"…","request_id":"…"}}`), because `buildRouter` calls `humapingo.Install()` before the first `huma.Register`. Install is process-global and must run before registration: huma derives the error schema it publishes in the OpenAPI document at that point. huma handlers return `humapingo.Error(ctx, status, code, message)`; see [Return errors with a stable envelope](#return-errors-with-a-stable-envelope). Response bodies carry no `$schema` key (see `CreateHooks` above).
 
