@@ -1261,6 +1261,30 @@ cf login && python3 scripts/smoke-btp.py --expect-version vX.Y.Z
 There is no manual deploy of an arbitrary ref. That is the price of having no `workflow_dispatch`, accepted so that a deploy always means a published release.
 The workflow has `concurrency: {group: deploy, cancel-in-progress: false}`, so a re-run started while a release deploy is running queues instead of interleaving two `cf push` runs. Neither path touches service instances: XSUAA, destination and `xs-security.json` changes made since are not rolled back. After a re-run, **fix forward**: merge the fix and cut a patch release. Do not leave the rollback as the long-term state.
 
+### Adapting the CI gates
+
+Two gates are deliberately strict, and they stay that way: the **90 % coverage gate** (`.github/workflows/coverage.yml`) and golangci-lint's default **`unused`** linter. Both pass on the untouched template (CI is green on `main`). Expect them to fire on the first feature PR after you replace the demo handlers (reasoned, not measured). Do not lower the threshold or delete a gate; make a deliberate, narrow exception instead. **Every exception needs a reason and a follow-up issue** that removes it (write the issue's `owner/repo#N` next to the exception).
+
+**Coverage.** The gate measures the whole `go test ./...` profile and excludes only `**/cmd/**` (the composition root `cmd/server`, and `cmd/apply-config` too). `examples/` counts toward it until you delete it, so removing well-tested demo code while the replacement is still thin lowers the percentage. Typical causes (reasoned) are test-support packages (fakes, fixtures) that no test exercises, and stacked PRs where the code that uses a new package only arrives in the next PR. The `exclude:` input takes globs separated by a space ([`very_good_coverage`](https://github.com/VeryGoodOpenSource/very_good_coverage) matches them against the file paths in the lcov report; checked once with `minimatch`: both patterns below match module-prefixed and relative paths):
+
+```yaml
+# coverage.yml, "Enforce Min Coverage"
+exclude: "**/cmd/** **/internal/testsupport/**"
+```
+
+Exclude only code that is test support, never production code to get over the line. For stacked PRs, prefer landing the consumer in the same PR as the helper, or merge the stack before the gate matters. If neither is possible, exclude the new package for the one PR, and remove the entry in the follow-up PR that adds its tests.
+
+**`unused`.** There is no `.golangci.yml`, so the default `unused` linter applies, and a helper that lands one PR before its first caller fails lint. The first choice is to add the first caller in the same PR. If the PR style needs the helper earlier, use a targeted directive with a reason, on the declaration only, and delete it in the follow-up:
+
+```go
+// pageCursor is used by the paging handler in the next PR.
+//
+//nolint:unused // used by the paging PR, tracked in <owner>/<repo>#<N>
+func pageCursor(last string) string { return last }
+```
+
+This was run once with golangci-lint 2.13.2 on 2026-12-09 (CI pins another 2.x version): the annotated function passed, and an identical unannotated one was reported as `unused`. A bare `//nolint:unused` without a reason, or a file-wide or package-wide exception, is not the pattern.
+
 ## Local development
 
 **The server refuses to start without `VCAP_APPLICATION` and `VCAP_SERVICES`.**
