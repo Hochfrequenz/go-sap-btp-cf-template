@@ -114,7 +114,7 @@ func Test_Handler_ReturnsTypedJSONFromSAPXML(t *testing.T) {
 	then.AssertThat(t, strings.Contains(w.Body.String(), "<?xml"), is.False())
 	then.AssertThat(t, strings.Contains(w.Body.String(), "<app:"), is.False())
 
-	var resp adtdiscovery.Response
+	var resp adtdiscovery.DiscoveryResponse
 	then.AssertThat(t, json.Unmarshal(w.Body.Bytes(), &resp), is.Nil())
 	then.AssertThat(t, len(resp.Workspaces), is.EqualTo(2))
 
@@ -329,7 +329,7 @@ func Test_Handler_ViaHandlerCaller(t *testing.T) {
 		then.AssertThat(t, rec.Code, is.EqualTo(http.StatusOK))
 		then.AssertThat(t, hits, is.EqualTo(2))
 		then.AssertThat(t, gotAccept, is.EqualTo("application/atomsvc+xml"))
-		var got adtdiscovery.Response
+		var got adtdiscovery.DiscoveryResponse
 		then.AssertThat(t, json.Unmarshal(rec.Body.Bytes(), &got), is.Nil())
 		then.AssertThat(t, len(got.Workspaces), is.EqualTo(2))
 	})

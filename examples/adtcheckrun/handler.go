@@ -45,9 +45,9 @@ import (
 	"github.com/hochfrequenz/go-sap-btp-cf-template/internal/caller"
 )
 
-// Request is the typed view of the JSON body. The ObjectURI tag
+// CheckRunRequest is the typed view of the JSON body. The ObjectURI tag
 // keeps a malformed path from ever reaching SAP.
-type Request struct {
+type CheckRunRequest struct {
 	// ObjectURI is the ADT URI of the object to check, e.g.
 	// `/sap/bc/adt/oo/classes/cl_abap_syntax/source/main`.
 	// Required and must be an ADT-shaped path.
@@ -59,7 +59,7 @@ type Request struct {
 
 // Input is the huma input: the JSON body.
 type Input struct {
-	Body Request
+	Body CheckRunRequest
 }
 
 // Output is the huma output: huma reads Body for the JSON payload.

@@ -257,7 +257,7 @@ A handler is four mechanical steps:
 adtcheckrun.Register(hapi, mutator, destination) // POST /api/adt-checkrun: typed JSON in and out, claims through the context
 ```
 
-A gin handler is the justified exception, for a response huma cannot model (for example a stream, or `invoicesync` below, which relays SAP's bytes verbatim). Register it on the `api` group and add it **with its reason** to `ginOnlyAPIRoutes` in `cmd/server/openapi_coverage_test.go`; `Test_EveryAPIRouteIsInTheOpenAPIDocument` fails for any `/api` route that is neither a huma operation nor listed there. Note that huma names a schema after its Go type, so two huma handler packages must not both export a type called `Response` (huma panics at registration on the duplicate name); give yours distinct names, as `adtcheckrun.CheckRunResponse` does.
+A gin handler is the justified exception, for a response huma cannot model (for example a stream, or `invoicesync` below, which relays SAP's bytes verbatim). Register it on the `api` group and add it **with its reason** to `ginOnlyAPIRoutes` in `cmd/server/openapi_coverage_test.go`; `Test_EveryAPIRouteIsInTheOpenAPIDocument` fails for any `/api` route that is neither a huma operation nor listed there. Note that huma names a schema after its Go type, so two huma handler packages must not both export a type with the same name, `Request` and `Response` being the likeliest (huma panics at registration on the duplicate); give yours distinct names, as `adtcheckrun.CheckRunRequest` / `CheckRunResponse` and `adtdiscovery.DiscoveryResponse` do.
 
 Writes on api already go through requireJSONBody (see [JSON-only writes](#json-only-writes)), so a write handler's body is declared as JSON; it still needs the binding/validation below.
 
@@ -359,7 +359,7 @@ huma never calls go-playground/validator, so a `binding:` or `validate:` tag on 
 > [!TIP]
 > **Do not fool around with raw byte slices.**
 > The raw-forward pattern - reading `c.Request.Body` and piping it straight into `svc.CallOnPremise` - is what `ginpingo.ProxyHandler` does and why the template does not wire that route by default (see previous sub-section).
-> For every endpoint you write: unmarshal into a typed struct using the [model binding which Gin provides you](https://gin-gonic.com/en/docs/binding/binding-and-validation/), validate via struct tags (or an explicit `Validate()`), marshal the ABAP-side shape yourself, and - if SAP returns XML - parse it back into Go structs and emit JSON, the way `examples/adtcheckrun/` and `examples/adtdiscovery/` do. `[]byte` and `json.RawMessage` that travel to `svc.CallOnPremise` unchecked are how SAP ends up with Short Dumps and how you end up debugging across three layers at 23:00.
+> For every endpoint you write: unmarshal into a typed struct (huma does it from its schema tags; a gin exception uses the [model binding which Gin provides you](https://gin-gonic.com/en/docs/binding/binding-and-validation/)), validate via struct tags (or an explicit `Validate()`), marshal the ABAP-side shape yourself, and - if SAP returns XML - parse it back into Go structs and emit JSON, the way `examples/adtcheckrun/` and `examples/adtdiscovery/` do. `[]byte` and `json.RawMessage` that travel to `svc.CallOnPremise` unchecked are how SAP ends up with Short Dumps and how you end up debugging across three layers at 23:00.
 
 Two things to apply the same discipline to, that are easy to forget:
 
@@ -527,7 +527,7 @@ type MyClient interface {
 }
 ```
 
-A complete example with a handler test lives in [`examples/adtcheckrun/`](examples/adtcheckrun/): ADT syntax-check POST, typed request body with validator tags, and a `fakeMutator` test double.
+A complete example with a handler test lives in [`examples/adtcheckrun/`](examples/adtcheckrun/): ADT syntax-check POST as a huma operation, typed request body with huma schema tags, the caller read from the context, and a `fakeMutator` test double.
 
 ---
 
