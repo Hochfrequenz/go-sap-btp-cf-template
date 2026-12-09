@@ -25,9 +25,6 @@ import (
 	"github.com/hochfrequenz/btpingo"
 	"github.com/hochfrequenz/btpingo/ginpingo"
 	"github.com/hochfrequenz/btpingo/humapingo"
-
-	"github.com/hochfrequenz/go-sap-btp-cf-template/examples/adtcheckrun"
-	"github.com/hochfrequenz/go-sap-btp-cf-template/examples/adtdiscovery"
 )
 
 func main() {
@@ -229,13 +226,19 @@ func newHTTPServer(port string, r *gin.Engine) *http.Server {
 	}
 }
 
-// newReadiness builds the /readyz handler: adtdiscovery.Probe through
+// newReadiness builds the /readyz handler: readinessProbe (demos.go) through
 // caller, gated by breaker. A fork replaces the probe with the cheapest
 // read-only GET of its own backend. A nil breaker disables the gate.
 func newReadiness(caller btpingo.OnPremCaller, destination string, breaker *btpingo.LogonBreaker) *btpingo.Readiness {
-	return btpingo.NewReadiness(adtdiscovery.Probe(caller, destination),
+	return btpingo.NewReadiness(readinessProbe(caller, destination),
 		btpingo.WithReadinessGate(breaker.Gate))
 }
+
+// routeRegistrar mounts routes on the huma API and the /api group of a
+// router. It is a seam for tests, which add test-local routes to exercise
+// the middleware and defaults buildRouter installs, so those tests do not
+// depend on the demo routes (apply-config deletes them in a fork).
+type routeRegistrar func(hapi huma.API, api *gin.RouterGroup)
 
 // buildRouter wires the Gin router from its abstract dependencies —
 // NOT from *btpingo.Service directly. Handlers added here are testable
@@ -256,7 +259,7 @@ func newReadiness(caller btpingo.OnPremCaller, destination string, breaker *btpi
 // ready is the /readyz handler (btpingo.NewReadiness in main). It is a
 // parameter rather than built here so router tests can pass a stub and
 // never probe anything.
-func buildRouter(authMW gin.HandlerFunc, caller btpingo.OnPremCaller, mutator btpingo.OnPremMutator, destination string, ready http.Handler, logger *slog.Logger) *gin.Engine {
+func buildRouter(authMW gin.HandlerFunc, caller btpingo.OnPremCaller, mutator btpingo.OnPremMutator, destination string, ready http.Handler, logger *slog.Logger, extra ...routeRegistrar) *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
 	// The backend app is directly reachable on its .cfapps.* route, not
@@ -368,22 +371,12 @@ func buildRouter(authMW gin.HandlerFunc, caller btpingo.OnPremCaller, mutator bt
 	humapingo.Install()
 	hapi := humagin.NewWithGroup(r, api, openAPIConfig())
 
-	// Two constrained-proxy demos. Both are fully typed (JSON in,
-	// JSON out) — SAP's XML is consumed + parsed inside the handler,
-	// never emitted at the client boundary:
-	//   GET  /api/adt-discovery  → huma-style: typed Input/Output,
-	//                               appears in the OpenAPI spec.
-	//   POST /api/adt-checkrun   → gin-style: raw c.ShouldBindJSON,
-	//                               does NOT appear in the OpenAPI
-	//                               spec. Migrating it (and
-	//                               invoicesync) to huma is tracked
-	//                               as follow-up work — they read
-	//                               jwtClaims, which currently lives
-	//                               in the gin context map and needs
-	//                               a small adapter to surface in
-	//                               huma's context.Context.
-	adtdiscovery.Register(hapi, caller, destination)
-	adtcheckrun.Register(api, mutator, destination)
+	// The demo routes live in demos.go (apply-config replaces that file
+	// unless run with --keep-demos); fork routes go there too.
+	registerRoutes(hapi, api, caller, mutator, destination)
+	for _, register := range extra {
+		register(hapi, api)
+	}
 
 	return r
 }

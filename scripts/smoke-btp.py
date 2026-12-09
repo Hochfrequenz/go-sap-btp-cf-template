@@ -3,7 +3,7 @@
 
 !!! RUN THIS ONCE PER DEPLOY. NEVER IN A LOOP, NEVER FROM CRON OR A WATCH COMMAND. !!!
 
-SAP USER LOCKOUT WARNING: with --with-sap, the call to /api/adt-discovery reaches the SAP system.
+SAP USER LOCKOUT WARNING: with --with-sap, the call to /readyz reaches the SAP system (its probe asks SAP once, results cached 30 s).
 The Go service then logs on with the technical user stored in the BTP destination. With a wrong or
 expired destination password, ONE such call costs one failed SAP logon, and after that the template's
 logon breaker refuses calls without reaching SAP. A fork that removed the breaker pays TWO per call:
@@ -19,7 +19,7 @@ What it does (one call per endpoint, no retries, nothing is changed):
   4. `cf env <app>`: extracts the XSUAA credentials in memory only, then fetches one
      client_credentials token,
   5. GET /api/me                  (JWT-guarded, answered by the Go service itself, does NOT reach SAP),
-  6. GET /api/adt-discovery       (JWT-guarded, REACHES SAP; only with --with-sap),
+  6. GET /readyz                  (no auth, REACHES SAP through the readiness probe; only with --with-sap),
   and exits non-zero at the first failure.
 
 Secrets (client id and secret, the token) are never printed or stored. Do not redirect or paste
@@ -130,7 +130,7 @@ def main():
     p.add_argument("--host", help="route host of the app (default: first route of `cf app`)")
     p.add_argument("--expect-version", help="the /version `version` must equal this (e.g. the release tag)")
     p.add_argument("--with-sap", action="store_true",
-                   help="also call GET /api/adt-discovery, which REACHES SAP and logs on with the technical user")
+                   help="also call GET /readyz, whose probe REACHES SAP and logs on with the technical user")
     a = p.parse_args()
 
     base = f"https://{a.host or default_host(a.app)}"
@@ -171,12 +171,14 @@ def main():
 
     if a.with_sap:
         try:
-            disc = json.loads(get("/api/adt-discovery", auth, sap=True))
+            ready = json.loads(get("/readyz", sap=True))
         except ValueError:
-            sys.exit("FAIL: /api/adt-discovery did not return JSON")
-        print(f"  workspaces: {len(disc.get('workspaces') or [])}")
+            sys.exit("FAIL: /readyz did not return JSON")
+        if ready.get("status") != "ok" or ready.get("upstream") != "ok":
+            sys.exit(f"FAIL: /readyz is {ready!r}, expected status ok and upstream ok")
+        print("  upstream ok: the app reaches SAP")
     else:
-        print("skipped /api/adt-discovery (reaches SAP; pass --with-sap, once)")
+        print("skipped /readyz (reaches SAP; pass --with-sap, once)")
 
     print("RESULT: ok")
     return 0

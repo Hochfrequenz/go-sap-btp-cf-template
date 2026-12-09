@@ -121,6 +121,38 @@ jobs:
             grep -rn --include='*.go' --exclude-dir=apply-config \
             'github.com/hochfrequenz/go-sap-btp-cf-template' .
 
+      # The default run above dropped the demo routes and packages. Assert
+      # it, then do the second fixture run: --keep-demos must leave them,
+      # and that tree must build and pass its tests too.
+      # Only where the demos exist: a fork that kept this workflow after
+      # deleting examples/ has nothing to drop or keep.
+      - name: Default run dropped the demos
+        if: ${{ hashFiles('examples/adtdiscovery/handler.go') != '' }}
+        working-directory: ${{ env.WORK }}
+        run: |
+          set -euxo pipefail
+          test ! -e examples/adtdiscovery
+          test ! -e examples/adtcheckrun
+          test -e examples/invoicesync
+          test -z "$(ls cmd/server/demo_*_test.go 2>/dev/null)"
+
+      - name: Second fixture run with --keep-demos
+        if: ${{ hashFiles('examples/adtdiscovery/handler.go') != '' }}
+        run: |
+          set -euxo pipefail
+          KEEP="$RUNNER_TEMP/apply-config-smoke-keep"
+          mkdir -p "$KEEP"
+          tar --exclude=.git -cf - . | tar -xf - -C "$KEEP"
+          cp "$WORK/config.yml" "$KEEP/config.yml"
+          cd "$KEEP"
+          go run ./cmd/apply-config --keep-demos
+          go run ./cmd/apply-config --keep-demos --check
+          go build ./...
+          go test ./...
+          test -e examples/adtdiscovery
+          test -e examples/adtcheckrun
+          ls cmd/server/demo_*_test.go
+
   magic_string_gate:
     name: magic-string gate (module path + ./cmd/server)
     runs-on: ubuntu-latest
@@ -190,7 +222,6 @@ jobs:
           LICENSE Hochfrequenz copyright|rg --quiet Hochfrequenz LICENSE
           CODEOWNERS Hochfrequenz team|rg --quiet Hochfrequenz .github/CODEOWNERS
           deploy.yml SAP_DESTINATION|rg --quiet '^  SAP_DESTINATION: ' .github/workflows/deploy.yml
-          Demo routes|rg --quiet '^\s*(adtdiscovery|adtcheckrun)\.Register\(' cmd/server/main.go
           PATTERNS
           if [ "$fail" -ne 0 ]; then
             exit 1

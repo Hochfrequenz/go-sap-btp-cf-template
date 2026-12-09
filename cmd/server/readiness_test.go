@@ -127,7 +127,7 @@ func Test_Readyz_WiringWithLogonBreaker(t *testing.T) {
 		// The password goes bad; the next API call is rejected by SAP
 		// and opens the breaker.
 		reject.Store(true)
-		_ = get("/api/adt-discovery")
+		_, _ = caller.CallOnPremise(context.Background(), testDestination, http.MethodGet, "/probe", nil, nil)
 		// "ready" is still cached (TTL 30 s); only the gate can turn
 		// it into "not ready" now.
 		if rec := get("/readyz"); rec.Code != http.StatusServiceUnavailable {
