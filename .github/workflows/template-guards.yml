@@ -255,6 +255,7 @@ jobs:
           #   - Makefile                : build recipe
           #   - scripts/                : build recipe
           #   - .github/workflows/      : CD step builds it
+          #   - .github/scripts/build-binary.sh : the one CD build recipe
           #   - README.md               : walkthrough + escape-hatch docs
           #   - docs/                   : walkthrough prose
           #   - cmd/apply-config/       : mentioned in rewriter comments
@@ -277,6 +278,7 @@ jobs:
               --glob '!Makefile' \
               --glob '!scripts/**' \
               --glob '!.github/workflows/**' \
+              --glob '!.github/scripts/build-binary.sh' \
               --glob '!README.md' --glob '!docs/**' \
               --glob '!cmd/apply-config/**' \
               --glob '!cmd/server/**' \
