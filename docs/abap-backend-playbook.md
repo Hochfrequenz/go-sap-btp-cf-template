@@ -1,6 +1,6 @@
 # ABAP backend playbook
 
-This playbook is for anyone, developer or AI agent, building a Go app on this template **together with** its own HTTP API on an on-premise ABAP system. It collects what the first such product learned the expensive way. Most of that was SAP system behaviour that no scaffolding would have prevented. The template's copy of this file is the maintained one. A fork gets a snapshot, so check the template for updates before you rely on an old copy. It complements the Go-side docs ([README](../README.md), [CLAUDE.md](../CLAUDE.md), [`btpingo`'s `doc.go`](https://pkg.go.dev/github.com/hochfrequenz/btpingo)), which cover Destinations, the Cloud Connector, XSUAA and the Go handler.
+This playbook is for anyone, developer or AI agent, building a Go app on this template **together with** its own HTTP API on an on-premise ABAP system. It collects what the first two such products learned the expensive way, on SAP_BASIS 750 and 816. Most of that was SAP system behaviour that no scaffolding would have prevented. The template's copy of this file is the maintained one. A fork gets a snapshot, so check the template for updates before you rely on an old copy. It complements the Go-side docs ([README](../README.md), [CLAUDE.md](../CLAUDE.md), [`btpingo`'s `doc.go`](https://pkg.go.dev/github.com/hochfrequenz/btpingo)), which cover Destinations, the Cloud Connector, XSUAA and the Go handler.
 
 **Target syntax floor: ABAP 7.40 SP08.** Every snippet below keeps to it: inline declarations, `NEW`, `VALUE #( )`, `xsdbool( )`, string templates and `@`-escaped host variables, and nothing from 7.5x. The code ran on an ECC 6.0 system (SAP_BASIS 750) and on an S/4HANA system (SAP_BASIS 816). 7.40 is a floor we chose ourselves, below both of them. `abaplint.json` pins it, so a 7.5x construct fails the lint run before it reaches a system.
 
@@ -15,7 +15,7 @@ Examples use the namespace `/XYZ/` (files `#xyz#…`). With a customer namespace
 
 ## 1. Conventions both halves agree on
 
-The Go side of these conventions is not in the template. The template's `CallOnPremise` hands your handler the raw response, and `/healthz` is its only probe. Your fork writes the code mapping and `/readyz`. What follows is how the first product did it.
+The Go side of these conventions is not in the template. The template's `CallOnPremise` hands your handler the raw response, and `/healthz` is its only probe. Your fork writes the code mapping and `/readyz`. What follows is how the first two products did it.
 
 **Every non-2xx the handler answers has a JSON body `{"code":"…"}`, optionally with `"detail"`.** That covers 404, 405, every 4xx and 500. The Go half finds the ABAP code by reading the body. A body that is not JSON, or has no `code`, maps to 502 `upstream_unreachable` ("on-premise system returned HTTP n"). A code the Go build has no mapping for is also a 502, so **ship the Go mapping before the ABAP code goes live**. Go forwards `detail` to its client only for codes whose detail comes from the caller: values the caller sent, or facts the API already publishes. Codes that describe system state keep their detail in the Go log. Keep a detail to one short sentence.
 
@@ -25,11 +25,13 @@ The Go side of these conventions is not in the template. The template's `CallOnP
 
 **A read-only API: CSRF off on the ICF node, and every call goes through `CallOnPremise`, POST reads included.** Reads that carry a body (a filter tree, a table name) are POSTs, because the HTTP `QUERY` method is rejected by ICF, by the Connectivity proxy and by OpenAPI alike. `CallOnPremiseMutating` fetches a CSRF token first **whatever the method**, from `WithCSRFFetchPath` (default `/sap/bc/adt/discovery`). If that path is your own node, which issues no token, the helper returns an error before the request is sent, and `ClassifyOnPremError` turns it into a 502 "on-premise transport error". If you ever switch CSRF protection on at the node, ICF rejects unsafe methods before your handler runs, and the call path has to be decided again. A write API is a separate design decision, not a switch to the other helper. If you do use `CallOnPremiseMutating`, point `btp.WithCSRFFetchPath` at a GET on your own node **with `sap-client`**. Otherwise the fetch authenticates against the default client: it 401s where the technical user does not exist there, and a token from another client is not valid for yours.
 
-**`GET /system` is the readiness target.** It is the cheapest GET on the node and answers `{"sid":"…","client":"…","release":"…"}`, all strings. Go's `/readyz` probes it with its own short deadline (about 10 s, not the query deadline), caches the result for about 30 s, and answers a coarse `{"status","upstream"}` only: no SID, no hostname, no error text. CF's platform health check stays on `/healthz`. A health check that depends on SAP turns a Cloud Connector blip into an app restart.
+**`GET /system` is the readiness target.** It is a cheap GET on the node and answers at least `sid`, `client` and `release`, as strings (more fields below). Keep anything expensive, such as source hashes, cached or on a separate path, because `/readyz` probes it every 30 s or so. Go's `/readyz` probes it with its own short deadline (about 10 s, not the query deadline), caches the result for about 30 s, and answers a coarse `{"status","upstream"}` only: no SID, no hostname, no error text. CF's platform health check stays on `/healthz`. A health check that depends on SAP turns a Cloud Connector blip into an app restart.
 
-**Timeouts are Go context deadlines.** ABAP has no cooperative cancellation point inside a running Open SQL statement. When Go gives up, the work process runs to completion or until the system's maximum runtime (`rdisp/max_wprun_time`; newer kernels replace it with the `rdisp/scheduler/prio_*/max_runtime` parameters, so check which one your system uses) ends it with a `TIME_OUT` dump. A client that retries a 504 without backoff piles up work processes on the SAP system. Document backoff on 504 for your API's clients, and set the deadline per deployment, because a legacy system may need a longer leash than a newer one.
+**`GET /system` also answers "which code runs here", and never fails on configuration.** Without continuous delivery into SAP, code lands by activation or by partial pulls, so the API has to say what it is running. Report a semver constant that CI ties to the release tag, the time of the last source change, and the inactive objects of your package (`DWINACTIV`). Optionally add a SHA-256 per object over normalised **active** source, with the same normaliser in CI and a manifest attached to each release (measured 2026-12-05 on SAP_BASIS 750: the hash did not change while an edit was saved but not activated). Report missing configuration or a failing customer exit inside the body (`configuration_ok: false` and a list of problems), not as a 5xx. Readiness then means "reachable, and our code runs", and smoke tests check the field.
 
-**Decide where authorization lives, and write the decision down.** The first product put all of it in Go: XSUAA scopes and a per-deployment switch for content reads. It had no `AUTHORITY-CHECK` in ABAP, no `S_ICF` on the node, and Open SQL performs no table authorization check of its own. The Cloud Connector path allow-list was the only SAP-side control, and the API could reach everything the technical user can reach. That was right for a read-only API behind one technical user with trusted callers. It is not automatically right for yours. If you keep it, mark in the code where an `AUTHORITY-CHECK` would go.
+**Timeouts are Go context deadlines.** ABAP has no cooperative cancellation point inside a running Open SQL statement. When Go gives up, the work process runs to completion or until the system's maximum runtime (`rdisp/scheduler/prio_*/max_runtime`, or `rdisp/max_wprun_time` where the release still has it; check `RZ11`) ends it with a `TIME_OUT` dump (and that limit may only fire after a running database scan finishes, see [§2 Runtime](#runtime)). A client that retries a 504 without backoff piles up work processes on the SAP system. Document backoff on 504 for your API's clients, and set the deadline per deployment, because a legacy system may need a longer leash than a newer one.
+
+**Do not rely on the Go layer alone for authorization.** Anything inside the network can call the ICF node directly, bypassing BTP and the Cloud Connector. Put the decisive check in ABAP: an `AUTHORITY-CHECK` on an authorization object of your own or, for generic table access, `S_TABU_NAM`/`S_TABU_DIS` with activity `03`, coded yourself. Do not use `VIEW_AUTHORITY_CHECK` for this: it granted display to a user whose role held `S_TABU_NAM` with activity `02` only (measured 2026-12-08 on SAP_BASIS 750 and 816, in an ICF session). Open SQL performs no table authorization check of its own. Make "not listed" and "not authorised" byte-identical 403s, and order the checks shape (400), then authorization (403), then existence (404/422), so that the answer does not reveal whether an object exists. Both products built from this playbook have since added such a check: the first a fail-closed table allow-list with a hard-coded floor of credential tables plus its own `S_TABU_NAM`/`S_TABU_DIS` check, the second an authorization object of its own.
 
 **Every new ABAP path is several edits in two repositories:**
 
@@ -37,7 +39,7 @@ The Go side of these conventions is not in the template. The template's `CallOnP
 2. ABAP: the per-path allowed-methods table **and** the dispatch `CASE`. A path in only one of them answers 404 `path_not_found`, which reads like a SICF problem rather than missing code.
 3. The Cloud Connector allow-list, if its entries are per path rather than one prefix. A path the allow-list does not cover never reaches SAP; it arrives as a non-JSON answer, which Go maps to 502, as if the whole system were down.
 
-**Planned: `X-Request-Id` forwarded and echoed.** Go sends its request ID on the on-premise call, and the ABAP handler validates it, echoes it on every response it writes and records it with every failure. Neither half of the first product does this on its released version yet: forwarding on the Go side is in review, the ABAP side is not started. Both are tracked in #132. ICF's own 401/403 never reach the handler, so they cannot carry the ID.
+**`X-Request-Id` is forwarded and echoed.** Go sends its request ID on every on-premise call. The ABAP handler reads it first, before the 404 and 405 branches. It accepts the ID only if it matches `^[A-Za-z0-9._-]{1,64}$`, the same alphabet btpingo accepts inbound, and echoes it on every answer it writes. It ignores an invalid value and never rejects the request because of it. Record the ID as the external ID of the application-log entry, so that a support ticket quoting the Go log finds the SAP entry. ICF's own pages (401, 403, the `S_ICF` 500 and the 500 after a short dump) never reach the handler and cannot carry it. The first product does this on both halves (measured 2026-12-08 on SAP_BASIS 750 and 816: the application-log entries of failed requests carried the request ID as external ID).
 
 ## 2. Pitfalls
 
@@ -50,8 +52,8 @@ Cause: an abapGit pull activates an ICF node only when it **creates** the node. 
 Do: reactivate the node in SICF by hand. Check with `SELECT icfactive FROM icfservloc WHERE icf_name = '<NODE>'` (`X` means active). Pulling again does not help.
 
 **The node works on one system, and after a pull onto another system it authenticates differently.**
-Cause: the node's logon settings are not serialized. abapGit carries the node and its handler class, not its authentication settings.
-Do: set logon data in SICF by hand on every system and write down what you set.
+Cause: the node's logon data is not serialized. abapGit carries the node and its handler class, not its logon settings. The node's _SAP Authorization_ field (the `S_ICF` value) **is** serialized, and in git it is usually empty. So a pull that overwrites the node clears a value set by hand, and a transport carries the exporting system's value (from reading abapGit's `SICF` serializer; the re-pull effect was not measured).
+Do: set logon data in SICF by hand on every system and write down what you set. ICF checks `S_ICF` only if the _SAP Authorization_ field is filled, so re-enter that value after every pull or import, and report a boolean such as `icf_auth_set` (never the value) from `GET /system`, so that monitoring sees it vanish. Use a technical user of type _System_, and never a fixed user in the node's logon data. Debug authorization failures with STAUTHTRACE, because a System user cannot run SU53.
 
 **A child SICF node lands one level too high, silently.**
 Cause: abapGit deserializes SICF nodes in object-name order, not tree order. A child whose name sorts before its parent's is created before the parent exists. With a parent `xyz` and a child `fooapi` the child sorts first, which is exactly the failing case.
@@ -65,16 +67,33 @@ Do: compare abapGit versions on every system before the first round trip, and ag
 Cause: hand-written or hand-edited abapGit XML. SICF file names embed a hash, which is also why renaming a namespace is not a search-and-replace.
 Do: never write abapGit XML by hand. Create the object in SAP and let abapGit serialize it, or copy an existing file of the same object type from the same repo.
 
-**Diagnose by status code.** 401 and 403 come from ICF before your handler runs, which is why they carry no JSON body:
+**Removing or re-pulling one package breaks services that belong to another.**
+Cause: several packages place services under one parent node (`/sap/bc/rest/<vendor>`), and a product package serializes that parent.
+Do: decide who owns a shared parent node. One package, or a separate small package, owns it. If no package serializes it, installers create it by hand in a transportable package, not `$TMP`. Never put a fixed user on the parent node.
 
-| Status                                    | Means                                                                                                                                                                                                  | Check                                                                                              |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------- |
-| 404                                       | wrong path: the node does not exist, or the handler does not know the sub-path. A body `{"code":"path_not_found"}` means your handler ran, so the node is fine and the path is missing from its tables | SICF tree; the handler's allowed-methods table and `CASE`                                          |
-| 401                                       | the node is **active** and wants credentials: wrong user or password, or a user that does not exist in the client used (a missing `sap-client`)                                                        | Destination user; `sap-client` on the call                                                         |
-| 403                                       | the node **exists but is inactive**                                                                                                                                                                    | `icfservloc-icfactive`; reactivate in SICF                                                         |
-| 405                                       | the handler ran; the path exists but not with this method. The `Allow` header names the accepted ones                                                                                                  | Go's method for that path                                                                          |
-| 502 from Go (non-2xx or transport detail) | the call may never have reached SAP: the Cloud Connector refuses a path outside its allow-list (expected to show as the connector's own non-JSON 403, not measured), or the system is down             | allow-list entry for the path; the body text in the Go log (ICF page vs connector page); `/readyz` |
-| 500 with an HTML body (Go: 502)           | a short dump                                                                                                                                                                                           | ST22                                                                                               |
+**Every sync shows a whole-file diff, or a file deleted in SAP survives in git.**
+Cause: `autocrlf` rewrites line endings on checkout, and a sync that replaces `src/` wholesale cannot tell a deleted object from one the export missed.
+Do: pin `eol=lf` for `*.abap`, `*.xml` and `*.json` in `.gitattributes`. Make such a sync refuse, and name the files, when git has files the export lacks, unless deletions are explicitly allowed.
+
+**The original language of objects changes after an export.**
+Cause: an ADT export writes the language of the request into the abapGit XML, so an export made while logged on in another language rewrites the language tags.
+Do: decide the original language once, export with that logon language, and have CI fail on any `LANGU`, `SPRAS`, `MASTERLANG` or `DDLANGUAGE` tag with another value. Leave out flag fields such as `DOKIL-MASTERLANG` (value `X`) and translation data (`I18N_LANGS`, the `SPRSL` of `T100T` rows, or export with abapGit's `mainLanguageOnly`), or the check fires on correct files.
+
+**A pull removes the repair licence key of an existing namespace.**
+Cause: from reading abapGit's `NSPC` serializer (not measured): a namespace file without a repair licence key creates a missing namespace without a key, but **overwrites** the key with the empty value on a system where the namespace already exists.
+Do: either deselect `NSPC` on such systems on every pull, or keep the key out of every file a pull reads on those systems.
+
+**Diagnose by status code.** An answer without a JSON body comes from ICF (or the Cloud Connector), not from your handler's own code. An answer with a `{"code":…}` body comes from your handler, whatever its status. Rows marked "(measured)" were measured 2026-12-07 on SAP_BASIS 750 and 816, with `GET` and HTTP Basic against a node:
+
+| Status                                    | Means                                                                                                                                                                                                                                                                                                                                  | Check                                                                                                              |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| 404                                       | wrong path: the node does not exist, or the handler does not know the sub-path. A body `{"code":"path_not_found"}` means your handler ran, so the node is fine and the path is missing from its tables                                                                                                                                 | SICF tree; the handler's allowed-methods table and `CASE`                                                          |
+| 401                                       | the node is **active** and wants credentials: wrong user or password, a user that does not exist in the client used (a missing `sap-client`), a locked user, or a client that does not exist. On SAP_BASIS 816 also a Dialog user with an initial password, which 750 accepted with a 200. The answers cannot be told apart (measured) | Destination user and password (give the technical user a productive password); user lock; `sap-client` on the call |
+| 403 without a JSON body                   | the node **exists but is inactive**; through the Cloud Connector also the connector's own page for a path outside its allow-list (expected, not measured)                                                                                                                                                                              | `icfservloc-icfactive`; reactivate in SICF; the allow-list                                                         |
+| 403 with `{"code":…}`                     | your handler refused, for example in an authorization check                                                                                                                                                                                                                                                                            | the handler's code; the technical user's roles (STAUTHTRACE)                                                       |
+| 405                                       | the handler ran; the path exists but not with this method. The `Allow` header names the accepted ones                                                                                                                                                                                                                                  | Go's method for that path                                                                                          |
+| 502 from Go (non-2xx or transport detail) | the call may never have reached SAP: the Cloud Connector refuses a path outside its allow-list (expected to show as the connector's own non-JSON 403, not measured), or the system is down                                                                                                                                             | allow-list entry for the path; the body text in the Go log (ICF page vs connector page); `/readyz`                 |
+| 500 with an HTML body (Go: 502)           | a short dump, **or** a missing `S_ICF`: the node has a value in _SAP Authorization_ and the user lacks the matching `S_ICF` authorization or has a wrong value. That page carries no `WWW-Authenticate` (measured)                                                                                                                     | ST22; the node's _SAP Authorization_ field and the user's `S_ICF` (STAUTHTRACE)                                    |
 
 Call the node directly with `curl -u '<user>:<password>' 'https://<host>:<port>/sap/bc/rest/xyz/fooapi/system?sap-client=<client>'` to take BTP out of the picture. Check the `client` field in the answer.
 
@@ -97,8 +116,24 @@ Cause: the ADT and SAP GUI tooling keep separate system selections, and a select
 Do: before activating, running tests you will report, or measuring anything, run `SELECT component, release FROM cvers WHERE component = 'SAP_BASIS'`. Two systems on different releases answer differently.
 
 **CI is green, and the code fails to compile on SAP.**
-Cause: abaplint parses; with this config it neither executes nor type-checks. Defects that reached SAP through a clean abaplint run include a 34-character method name, a `'…'` literal where a `string` table row needed backticks, and a missing `RAISING` clause.
+Cause: abaplint never executes anything, and it type-checks only partly: with `check_syntax`, `unknown_types` and `abaplint/deps` (as in the [sample `abaplint.json`](#abaplintjson)) it resolves standard objects from a 7.5x snapshot, without that it only parses. Defects that reached SAP through a clean abaplint run without those rules include a 34-character method name, a `'…'` literal where a `string` table row needed backticks, and a missing `RAISING` clause.
 Do: treat a lint run as a lint run. A test has run only when it has run on a real system. Report counts and the system, for example "35/35 green on the ECC system".
+
+**The abaplint CI job fails with `SyntaxError: Unexpected token '??='`.**
+Cause: `abaplint/actions-abaplint@main` runs in a Node 14 container, and current `@abaplint/cli` releases need Node 22 (since 2026-11; the CLI declares `node >=22.0.0`).
+Do: run abaplint as a pinned CLI: `actions/setup-node` with Node 22, then `npx @abaplint/cli@<version> abaplint.json`, with every action pinned to a commit SHA. Pin 2.120.138 or later, see [`RAISING cx_root`](#syntax-floor-and-compile-traps) below.
+
+**A test suite is green on a system where its fixture does not exist.**
+Cause: tests that need the fixture return early where it is absent, so a missing fixture looks like a pass.
+Do: give each such test class one sentinel test that fails visibly and says how many tests were skipped (measured on SAP_BASIS 750: the run reports `Failed: 1`). Treat only "type not found" as absent, not any error. Put the fixture table and its report in a subpackage, and build customer deliveries without it, checked in CI.
+
+**Results depend on the roles of whoever runs the tests, and a deleted bound still passes.**
+Cause: a class that reads customizing, authorizations, the time zone or source code, or writes a log, reads the real system unless it takes a seam. And a single-sided test of a bound does not notice the bound is gone: in mutation runs on SAP_BASIS 750, such tests survived deleting a bound entirely.
+Do: give every such class an optional interface for each external read, and build it in tests only through one helper that injects all doubles. Test each bound as a pair: at the limit passes, one over is refused. Run mutants on a real system, re-check the inactive-objects list after each, and put the mutant table in the PR.
+
+**A non-SAP ABAP runtime in CI reports green on a run that never happened.**
+Cause: a runtime other than SAP's, used for ABAP Unit in CI, can fail to download, find no tests or print no summary, and a report-only job still passes.
+Do: keep it report-only (it is not evidence of what SAP does), but fail on a **broken** run: a download or checksum failure, an unexpected exit code, no summary line, zero tests found or passed, zero files checked. Pin its version. Skip visibly only where its secret cannot exist (forks, Dependabot).
 
 ### Syntax floor and compile traps
 
@@ -120,6 +155,8 @@ Do: treat a lint run as a lint run. A test has run only when it has run on a rea
 
 **A dynamic `WHERE` passed as a table of `string` fails.** A dynamic condition's row type must be flat and character-like. Use a table of `c LENGTH 255` lines.
 
+**`RAISING cx_root` does not compile before ABAP 7.55.** Before 7.55 a `RAISING` clause takes only subclasses of `cx_static_check` and `cx_dynamic_check` (ABAP keyword documentation; `cx_root` measured as a syntax error on SAP_BASIS 750). abaplint's `check_syntax` reports it only from `@abaplint/cli` 2.120.138 on (released 2026-12-08, abaplint/abaplint#2628), with `syntax.version` below `v755`; 2.120.137 passes the same file. A syntax check on the older release stays the authority: whichever system you develop on, syntax-check and test on the other one before you call a change done.
+
 ### Runtime
 
 **A defect in ABAP shows up in Go as "upstream unreachable".**
@@ -133,6 +170,34 @@ Do: give the parser an explicit maximum nesting depth and check it **before** ea
 **A conversion exit takes down the work process instead of raising an exception.**
 Cause: `CONVERSION_EXIT_ALPHA_INPUT` (and similar exits) writes into the caller's output field, and an over-long input value raises the non-catchable runtime error `CONV_EXIT_FIELD_TOO_SHORT`, not a `CX_` class. A length guard placed after the call never runs — the kernel aborts first.
 Do: validate the input's length **before** calling the conversion exit, not after.
+
+**A dynamic `SELECT` the database refuses answers a generic 500, with no dump.**
+Cause: `CX_SY_DYNAMIC_OSQL_*` and `CX_SY_OPEN_SQL_DB` are `CX_DYNAMIC_CHECK`. When they leave a method that does not declare them, they arrive wrapped in `CX_SY_NO_HANDLER` (measured on SAP_BASIS 750, 2026-09-18).
+Do: catch them at the `SELECT`. Map a syntax error caused by caller input to a 400 code, everything else to a 5xx code of your own, and keep `previous`.
+
+**A well-shaped value fails at `SELECT` time.**
+Cause: the format check passed, but the value is impossible. An impossible date (`2026-13-45`) dumped with `SAPSQL_DATA_LOSS` on SAP_BASIS 750 and answered 500 on 816; `24:00:00` failed on both (measured 2026-12-07).
+Do: validate with the kernel's own lossless conversion (`EXACT d( … )`) and answer 400. Before 1582-10-15 it can disagree with a proleptic-Gregorian validator in Go; that disagreement must also end in a 400, never a dump.
+
+**The API's output changes when someone edits the technical user's settings.**
+Cause: behind one technical user, standard function modules and conversion exits that fall back to the logon user's settings (`sy-zonlo`, date and decimal format) make that user's personal settings part of your wire format. One product found such a fallback, to the user's time zone, by reading a standard function module's source (not measured).
+Do: read the system time zone explicitly, and check every standard function module or conversion exit you call for such a fallback.
+
+**A dump stores the request.**
+Cause: with full dump settings, a `TIME_OUT` dump stored the whole request body, the rendered `WHERE`, the user, the client and the calling host in ST22 (measured on SAP_BASIS 750, 2026-12-07). SQL traces and the statement cache hold literal values too.
+Do: restrict ST22 display, know its retention, and put filter values in the request body, not the URL.
+
+**Logging changes or breaks the answer.**
+Cause: a log write that runs before the response is complete, or fails, takes the answer with it. An attribute access on an initial reference is the uncatchable `OBJECTS_OBJREF_NOT_ASSIGNED`, while a method call on one raises the catchable `CX_SY_REF_IS_INITIAL` (measured on SAP_BASIS 750, 2026-12-08).
+Do: set the complete response first, then log once, inside one `TRY`, on a second database connection. Guard every reference with `IS BOUND`. Clear per-request state at the start of `handle_request`. abapGit is reported not to deliver the application-log object (`APLO`) to SAP_BASIS 750 (not measured), so create it in SLG0 by hand and make the code work without it.
+
+**An error body that echoes caller input fails to render.**
+Cause: sXML raises on a lone surrogate (`\ud800`) in a value (measured on SAP_BASIS 750).
+Do: give an error body that echoes caller input in `detail` its own `TRY`, falling back to the bare `{"code":…}`.
+
+**A Go deadline does not protect SAP.**
+Cause: the work-process runtime limit aborted only after a running database scan had finished: a 10 s limit fired after a 22 s scan (one measurement on SAP_BASIS 750). No per-service limit on parallel HTTP requests is known, and a retry after a timeout starts a second scan.
+Do: run the API on a dedicated logon group or application server, and never lower the Go deadline "to protect SAP".
 
 ### Optional add-ons
 
@@ -173,6 +238,7 @@ Do: treat activation on a connected system as a deploy. Order changes so that ea
 - **New path:** Go learning the path first is safe if Go maps `path_not_found` to a clean 404.
 - **Several systems:** the ABAP deployments move independently (one on activation, the others on an abapGit pull or a transport). Until all are pulled they run different ABAP, and a green end-to-end test against one system measures that system's current activation state, not a released artifact.
 - **Deliberately broken activation for a test:** revert it afterwards. A test system stays broken until you do.
+- **New authorization check:** activating it is a deploy. Give the role to the technical user on every connected system and client **first**, then activate the check. One product activated a check before the role existed, and every call answered 403 until a hotfix. Count a check that rejects previously served requests as a breaking change, and say in the upgrade notes which roles to extend before the import.
 
 ## 3. Reference implementation
 
@@ -418,7 +484,7 @@ ENDDO.
 
 ### Handler skeleton
 
-The order is fixed: **404, then 405, then dispatch, then catch.** An unknown path answers 404 whatever the method, because a 405 for a mistyped URL points the client at its method instead of its URL. A known path with the wrong method answers 405 and names the accepted methods in `Allow`. Every branch sets the content type **before** the body. Successful answers go out as bytes with `set_data( )`. `set_cdata( )` would convert through whatever encoding the response carries at that moment, and that can mangle non-ASCII text. Read request bodies with `get_data( )` for the same reason.
+The order is fixed: **404, then 405, then dispatch, then catch.** Read and validate `X-Request-Id` before all of them (see [§1](#1-conventions-both-halves-agree-on)); the skeleton leaves that out. An unknown path answers 404 whatever the method, because a 405 for a mistyped URL points the client at its method instead of its URL. A known path with the wrong method answers 405 and names the accepted methods in `Allow`. Every branch sets the content type **before** the body. Successful answers go out as bytes with `set_data( )`. `set_cdata( )` would convert through whatever encoding the response carries at that moment, and that can mangle non-ASCII text. Read request bodies with `get_data( )` for the same reason.
 
 ```abap
 CLASS /xyz/cl_fooapi_handler DEFINITION
@@ -774,12 +840,21 @@ abaplint runs only the rules listed. JSON has no comments, so reasons go into `_
   "global": {
     "files": "/src/**/*.*"
   },
+  "dependencies": [
+    {
+      "url": "https://github.com/abaplint/deps",
+      "folder": "/deps",
+      "files": "/src/**/*.*"
+    }
+  ],
   "syntax": {
     "version": "v740sp08",
     "errorNamespace": "^(Z|Y|/).*$"
   },
   "rules": {
     "parser_error": true,
+    "check_syntax": true,
+    "unknown_types": true,
     "method_implemented_twice": true,
     "unreachable_code": true,
     "unused_variables": true,
@@ -799,6 +874,12 @@ abaplint runs only the rules listed. JSON has no comments, so reasons go into `_
     "regenerates the DEFINITION section of every global class in its own",
     "style (lowercase keywords) on activation."
   ],
+  "_comment_check_syntax": [
+    "check_syntax and unknown_types resolve standard classes, interfaces",
+    "and DDIC types from abaplint/deps, an unpinned 7.5x snapshot without",
+    "industry-solution objects. With @abaplint/cli 2.120.138 or later and",
+    "a syntax.version below v755 it also reports RAISING cx_root."
+  ],
   "_comment_forbidden_identifier": [
     "The 30-character identifier cap, as a regex: abaplint has no rule",
     "for it, and a longer name is a hard compile error on SAP."
@@ -806,7 +887,17 @@ abaplint runs only the rules listed. JSON has no comments, so reasons go into `_
 }
 ```
 
+With `dependencies`, `check_syntax` and `unknown_types`, abaplint resolves standard classes, interfaces and DDIC types, so it type-checks partly (checked 2026-12-08 with `@abaplint/cli` 2.120.138 on Node 22: a small clean class gives no finding, and a method declaring `RAISING cx_root` is reported by `check_syntax`; 2.120.137 does not report it). Know the limits: deps is an unpinned 7.5x snapshot without industry-solution objects, so a missing object there is a false positive, and it never replaces a syntax check on your oldest release. Methods that exist only in a newer release's `IF_HTTP_SERVER` give false positives in the [test double](#if_http_server-test-double): exclude that one file from the rule that reports them (typically `check_syntax`) with a regex that is not anchored at the start, no `^/src/…` (`"exclude": ["<file>.clas.testclasses.abap$"]`), because anchored paths fail on Windows, and add a `_comment_` saying why.
+
 If you knowingly use a construct the 7.40 grammar rejects but your kernels accept, exclude that one file from `parser_error` (`"parser_error": {"exclude": ["<file>.clas.abap$"]}`) with a `_comment_` saying why. Add one entry per file, not a pattern, so every new exclusion is a deliberate act. Because the exclusion blinds the linter to every other parser error in that file, syntax-check the file on the oldest real kernel instead.
+
+### Generic table access
+
+Two rules for an API that reads tables by name, without code to copy.
+
+**An injection-proof dynamic `WHERE`.** Take column names only from the table's DDIC field list, and pass them through `cl_abap_dyn_prg=>check_column_name( )`. Convert each value to the column's internal type first, then quote it with `cl_abap_dyn_prg=>quote( )`. Refuse control characters, and refuse a token longer than a line rather than truncate it. Bound the **aggregate** work before parsing, for example the total number of `IN` values across the whole filter tree: the database limit that binds is the number of values, not their character length (measured on SAP_BASIS 750 with MaxDB, 2026-09-18: about 1 600 values passed and 1 620 failed, independent of their width; other databases have other limits). Keep the Go bound no larger than the ABAP bound.
+
+**Paging and DDIC metadata.** For offset paging use `ORDER BY PRIMARY KEY`, the only order both releases agreed on. Derive `has_more` by reading `limit + 1` rows. An unknown table must raise, never return an empty page. Read field lists from `DD03L`, not `DD03M`, whose joins drop fields without a data element. Derive capabilities from `TABCLASS`, because a pool table on ECC may be transparent on S/4HANA, and pool tables refuse any `OFFSET`, even 0 (measured on SAP_BASIS 750; cluster tables follow the same rule, not measured).
 
 ### Fixture table and setup report
 
@@ -893,7 +984,7 @@ Run the report on each system after every change to the table or the rows. Unit 
 
   Expect nothing to reach Go until the page is finished: a classic ICF handler hands its response over when `handle_request` returns, so time-to-first-byte is the whole page's `SELECT` plus formatting time. That has to fit inside the tightest timeout in front of it: the Go backend's per-call on-prem timeout (`btpingo.DefaultOnPremiseTimeout`, 600 s by default), or the Cloud Connector's own if your landscape sets a lower one. The approuter's 30 s default is raised to 900 s in this template, see [the Go-side guide](data-heavy-apis.md#timeouts-across-the-chain).
 
-- **Expect a page's processing to have to complete within the work process's maximum runtime** — the same `rdisp/max_wprun_time` / `rdisp/scheduler/prio_*/max_runtime` limit already discussed above for the `TIME_OUT` dump. That bounds how much a single page can reasonably `SELECT` and format before the system kills the work process, independent of whatever deadline the Go side is using. See [§2 Runtime](#runtime) above: a page that exceeds this runtime or exhausts memory dumps (`TIME_OUT`, memory exhaustion) and answers HTML instead of JSON, which Go reports as a 502 `upstream_unreachable`, not as "page too big" — there is no distinguishable error for a page that was simply too large.
+- **Expect a page's processing to have to complete within the work process's maximum runtime** — the same `rdisp/scheduler/prio_*/max_runtime` limit (or `rdisp/max_wprun_time` where the release still has it) already discussed above for the `TIME_OUT` dump. That bounds how much a single page can reasonably `SELECT` and format before the system kills the work process, independent of whatever deadline the Go side is using. See [§2 Runtime](#runtime) above: a page that exceeds this runtime or exhausts memory dumps (`TIME_OUT`, memory exhaustion) and answers HTML instead of JSON, which Go reports as a 502 `upstream_unreachable`, not as "page too big" — there is no distinguishable error for a page that was simply too large.
 
 - **Expect keyset paging on the time key to be the natural fit for time-series-shaped data**: a `SELECT` filtered and ordered on the timestamp/sequence column, with the page boundary carried forward as a cursor rather than recomputed from a row count, on a unique key — if the timestamp alone isn't unique, include the series key. That's a statement about the shape of the data, not a prescription that it's the only workable option.
 
