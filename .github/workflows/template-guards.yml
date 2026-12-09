@@ -43,6 +43,20 @@ jobs:
         with:
           go-version: 1.27.x
 
+      # release-assets.yml only fires on a published release, so its two
+      # scripts are exercised here: the binary builds, and the five assets
+      # (four files plus SHA256SUMS) assemble and verify.
+      - name: Release assets build and assemble
+        env:
+          TAG: v0.0.0-ci
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euxo pipefail
+          bash .github/scripts/build-binary.sh
+          bash .github/scripts/assemble-release-assets.sh "$RUNNER_TEMP/release-assets"
+          test "$(ls "$RUNNER_TEMP/release-assets" | sort | tr '\n' ' ')" = "SHA256SUMS manifest.yml server vars.example.yml xs-security.json "
+          rm -rf bin
+
       - name: Copy repo to a scratch dir and inject a fresh config.yml
         run: |
           set -euxo pipefail
