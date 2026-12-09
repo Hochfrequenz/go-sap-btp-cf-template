@@ -12,8 +12,11 @@
 //     Service's concern, tested in btpingo's service_csrf_test.go.
 //   - Destination + SAP path hard-coded at Register time — no
 //     path or destination injection.
-//   - go-playground/validator tag on ObjectURI keeps a malformed
-//     request from ever reaching SAP.
+//   - huma schema tags on ObjectURI keep a malformed request from ever
+//     reaching SAP (422), and land in the published OpenAPI document.
+//   - It is a huma route like every /api route, so the document describes
+//     it. The caller's user name reaches it through the request context
+//     (internal/caller), not through the gin context.
 //   - Input JSON → internal XML (built via struct marshalling, not
 //     string concatenation) → SAP → response XML → typed Go structs
 //     → output JSON. The caller boundary is JSON in both directions.
@@ -26,6 +29,7 @@ package adtcheckrun
 
 import (
 	"bytes"
+	"context"
 	"encoding/xml"
 	"io"
 	"log/slog"
@@ -33,29 +37,43 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/gin-gonic/gin"
-	"github.com/golang-jwt/jwt/v5"
+	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/hochfrequenz/btpingo"
-	"github.com/hochfrequenz/btpingo/ginpingo"
+	"github.com/hochfrequenz/btpingo/humapingo"
+
+	"github.com/hochfrequenz/go-sap-btp-cf-template/internal/caller"
 )
 
-// Request is the typed view of the JSON body. The ObjectURI tag
+// CheckRunRequest is the typed view of the JSON body. The ObjectURI tag
 // keeps a malformed path from ever reaching SAP.
-type Request struct {
+type CheckRunRequest struct {
 	// ObjectURI is the ADT URI of the object to check, e.g.
 	// `/sap/bc/adt/oo/classes/cl_abap_syntax/source/main`.
 	// Required and must be an ADT-shaped path.
-	ObjectURI string `json:"object_uri" binding:"required,startswith=/sap/bc/adt/"`
+	//
+	// The pattern is ECMA-262, anchored with ^ and $ (README §"gin and
+	// huma validate with different tags").
+	ObjectURI string `json:"object_uri" required:"true" pattern:"^/sap/bc/adt/.+$" maxLength:"512" doc:"ADT URI of the object to check" example:"/sap/bc/adt/oo/classes/cl_abap_syntax/source/main"`
 }
 
-// Response is the typed JSON view of SAP's checkrun reply. The
+// Input is the huma input: the JSON body.
+type Input struct {
+	Body CheckRunRequest
+}
+
+// Output is the huma output: huma reads Body for the JSON payload.
+type Output struct {
+	Body CheckRunResponse
+}
+
+// CheckRunResponse is the typed JSON view of SAP's checkrun reply. The
 // internal XML shape is decoded first, then translated to this flat
 // JSON-friendly structure. Adtler's original struct has a `URI`
 // on CheckMessage that carries encoded `#start=line,col`; the
 // translation step below decodes that into line/column integers so
 // callers don't have to parse fragment-strings.
-type Response struct {
+type CheckRunResponse struct {
 	Reports []Report `json:"reports"`
 }
 
@@ -81,53 +99,60 @@ type Message struct {
 	Column    int    `json:"column,omitempty"`
 }
 
+// JWT-guarded /api group. The destination name and SAP path are closed over
+// in the handler: this is a constrained-proxy route, not a transparent one.
+func Register(api huma.API, svc btpingo.OnPremMutator, destination string) {
+	huma.Register(api, huma.Operation{
+		OperationID: "adt-checkrun",
+		Method:      http.MethodPost,
+		Path:        "/adt-checkrun",
+		Summary:     "Run an ADT syntax check on one object",
+		Description: "Posts a check-run request for the given ADT object URI to SAP and " +
+			"returns the reports and messages as typed JSON.",
+		Tags: []string{"adt"},
+	}, Handler(svc, destination))
+}
+
 // codeUpstreamTimeout is this template's own code for an on-premise call
 // that ran into its deadline: SAP is slow, not down. btpingo has no
 // built-in code for it (README: declare your own ErrorCode constants).
 // Declared per example on purpose: examples are deletable and self-contained.
 const codeUpstreamTimeout btpingo.ErrorCode = "upstream_timeout"
 
-// Register attaches POST /adt-checkrun to the JWT-guarded api group.
-// The destination name and SAP path are closed over in the handler
-// — this is a constrained-proxy route, not a transparent one.
-func Register(api *gin.RouterGroup, svc btpingo.OnPremMutator, destination string) {
-	api.POST("/adt-checkrun", Handler(svc, destination))
-}
+// codeClientClosedRequest labels the 499 answer for a client that went
+// away. Nobody reads it; it exists so the access log shows 499, not 502.
+const codeClientClosedRequest btpingo.ErrorCode = "client_closed_request"
 
 // Handler runs the POST demo. Flow:
 //
-//  1. Validate JSON Request (struct tags).
+//  1. huma validates the JSON Request against its schema tags.
 //  2. Build the internal XML payload SAP's checkrun expects.
-//  3. Call svc.CallOnPremiseMutating — which runs the CSRF dance.
+//  3. Call svc.CallOnPremiseMutating, which runs the CSRF dance.
 //  4. Read the SAP XML response and decode into CheckRunReports.
-//  5. Translate to the JSON-shaped Response and return.
-func Handler(svc btpingo.OnPremMutator, destination string) gin.HandlerFunc {
+//  5. Translate to the JSON-shaped CheckRunResponse and return.
+//
+// Errors are btpingo.ErrorEnvelope via humapingo.Error (never the raw Go
+// error): 503 sap_logon_rejected, 504 upstream_timeout, 502
+// upstream_unreachable; a client that hung up is logged at INFO and
+// answered 499.
+func Handler(svc btpingo.OnPremMutator, destination string) func(context.Context, *Input) (*Output, error) {
 	// The SAP path /sap/bc/adt/checkruns is standard across any
 	// ADT-enabled S/4 system and rarely needs changing. The destination
 	// name comes from SAP_DESTINATION, not from a constant here.
 	const sapPath = "/sap/bc/adt/checkruns"
 
-	return func(c *gin.Context) {
-		var req Request
-		if err := c.ShouldBindJSON(&req); err != nil {
-			ginpingo.AbortError(c, http.StatusBadRequest, btpingo.CodeInvalidRequest,
-				err.Error(), nil) // product-guards: validator-message
-			return
-		}
+	return func(ctx context.Context, in *Input) (*Output, error) {
+		slog.InfoContext(ctx, "adt check-run requested",
+			"user", caller.UserName(ctx), "object", in.Body.ObjectURI)
 
-		claims := c.MustGet(ginpingo.ClaimsContextKey).(jwt.MapClaims)
-		userName, _ := claims["user_name"].(string)
-		slog.InfoContext(c.Request.Context(), "adt check-run requested",
-			"user", userName, "object", req.ObjectURI)
-
-		body := buildCheckRunXML(req.ObjectURI)
+		body := buildCheckRunXML(in.Body.ObjectURI)
 		headers := http.Header{
 			"Content-Type": []string{"application/vnd.sap.adt.checkobjects+xml"},
 			"Accept":       []string{"application/vnd.sap.adt.checkmessages+xml"},
 		}
 
 		resp, err := svc.CallOnPremiseMutating(
-			c.Request.Context(),
+			ctx,
 			destination,
 			http.MethodPost,
 			sapPath,
@@ -135,49 +160,55 @@ func Handler(svc btpingo.OnPremMutator, destination string) gin.HandlerFunc {
 			bytes.NewReader(body),
 		)
 		if err != nil {
-			if kind, detail := btpingo.ClassifyOnPremError(err); kind == btpingo.OnPremFailureLogonRejected {
+			// A client that hung up is not an upstream failure: one INFO
+			// line, no ERROR, no 502.
+			if btpingo.IsClientGone(ctx, err) {
+				slog.InfoContext(ctx, "client disconnected",
+					"request_id", btpingo.RequestIDFromContext(ctx), "err", err)
+				return nil, humapingo.Error(ctx, btpingo.StatusClientClosedRequest,
+					codeClientClosedRequest, "client closed request")
+			}
+			kind, detail := btpingo.ClassifyOnPremError(err)
+			slog.ErrorContext(ctx, "adt-checkrun on-premise call failed", "kind", kind, "err", err)
+			switch kind {
+			case btpingo.OnPremFailureLogonRejected:
 				// The logon breaker refused the call: SAP rejected the
 				// destination user's logon and nothing was sent. 503 with
 				// its own code, because the remedy is an operator fixing
 				// the destination, not a client retry.
-				ginpingo.AbortError(c, http.StatusServiceUnavailable, btpingo.CodeSAPLogonRejected,
-					detail, err)
-				return
-			}
-			// A client that hung up is handled inside AbortError
-			// (btpingo.IsClientGone): one INFO line, status 499, no body.
-			if kind, detail := btpingo.ClassifyOnPremError(err); kind == btpingo.OnPremFailureTimeout {
+				return nil, humapingo.Error(ctx, http.StatusServiceUnavailable,
+					btpingo.CodeSAPLogonRejected, detail)
+			case btpingo.OnPremFailureTimeout:
 				// SAP is slow, not down: 504 with its own code.
-				ginpingo.AbortError(c, http.StatusGatewayTimeout, codeUpstreamTimeout, detail, err)
-				return
+				return nil, humapingo.Error(ctx, http.StatusGatewayTimeout,
+					codeUpstreamTimeout, detail)
 			}
-			ginpingo.AbortError(c, http.StatusBadGateway, btpingo.CodeUpstreamUnreachable,
-				"on-premise call failed", err)
-			return
+			return nil, humapingo.Error(ctx, http.StatusBadGateway,
+				btpingo.CodeUpstreamUnreachable, "on-premise call failed")
 		}
 		defer func() { _ = resp.Body.Close() }()
 
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			ginpingo.AbortError(c, http.StatusBadGateway, btpingo.CodeUpstreamUnreachable,
-				btpingo.OnPremNon2xxDetail(resp.StatusCode), nil)
-			return
+			slog.ErrorContext(ctx, "adt-checkrun on-premise non-2xx", "status", resp.StatusCode)
+			return nil, humapingo.Error(ctx, http.StatusBadGateway,
+				btpingo.CodeUpstreamUnreachable, btpingo.OnPremNon2xxDetail(resp.StatusCode))
 		}
 
 		raw, err := io.ReadAll(resp.Body)
 		if err != nil {
-			ginpingo.AbortError(c, http.StatusBadGateway, btpingo.CodeUpstreamUnreachable,
-				"reading on-premise response body failed", err)
-			return
+			slog.ErrorContext(ctx, "adt-checkrun body read failed", "err", err)
+			return nil, humapingo.Error(ctx, http.StatusBadGateway,
+				btpingo.CodeUpstreamUnreachable, "reading on-premise response body failed")
 		}
 
 		var reports checkRunReports
 		if err := xml.Unmarshal(raw, &reports); err != nil {
-			ginpingo.AbortError(c, http.StatusBadGateway, btpingo.CodeUpstreamUnreachable,
-				"parsing on-premise check-run response failed", err)
-			return
+			slog.ErrorContext(ctx, "adt-checkrun xml parse failed", "err", err)
+			return nil, humapingo.Error(ctx, http.StatusBadGateway,
+				btpingo.CodeUpstreamUnreachable, "parsing on-premise check-run response failed")
 		}
 
-		c.JSON(http.StatusOK, toResponse(reports))
+		return &Output{Body: toResponse(reports)}, nil
 	}
 }
 
@@ -251,8 +282,8 @@ func parseMessagePosition(uri string) (int, int) {
 	return line, col
 }
 
-func toResponse(r checkRunReports) Response {
-	out := Response{Reports: make([]Report, 0, len(r.Reports))}
+func toResponse(r checkRunReports) CheckRunResponse {
+	out := CheckRunResponse{Reports: make([]Report, 0, len(r.Reports))}
 	for _, rep := range r.Reports {
 		msgs := make([]Message, 0, len(rep.Messages))
 		for _, m := range rep.Messages {

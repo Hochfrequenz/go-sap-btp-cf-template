@@ -6,20 +6,24 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/corbym/gocrest/is"
 	"github.com/corbym/gocrest/then"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humagin"
 	"github.com/gin-gonic/gin"
-	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/hochfrequenz/btpingo"
-	"github.com/hochfrequenz/btpingo/ginpingo"
+	"github.com/hochfrequenz/btpingo/humapingo"
 
 	"github.com/hochfrequenz/go-sap-btp-cf-template/examples/adtcheckrun"
+	"github.com/hochfrequenz/go-sap-btp-cf-template/internal/caller"
 )
 
 // testDestination is an arbitrary destination name: handlers take it as a
@@ -60,9 +64,18 @@ func (f *fakeMutator) CallOnPremiseMutating(_ context.Context, dest, method, pat
 	return f.resp, f.err
 }
 
-func stubJWTClaims(claims jwt.MapClaims) gin.HandlerFunc {
+// TestMain installs the humapingo error envelope once for this test
+// binary, as cmd/server's buildRouter does in production.
+func TestMain(m *testing.M) {
+	humapingo.Install()
+	os.Exit(m.Run())
+}
+
+// withUser stands in for cmd/server's callerContext middleware: it puts
+// the validated claims on the request context, where the handler reads them.
+func withUser(user string) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		c.Set(ginpingo.ClaimsContextKey, claims)
+		c.Request = c.Request.WithContext(caller.With(c.Request.Context(), map[string]any{"user_name": user}))
 		c.Next()
 	}
 }
@@ -70,8 +83,8 @@ func stubJWTClaims(claims jwt.MapClaims) gin.HandlerFunc {
 func newRouter(fake *fakeMutator) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.Use(stubJWTClaims(jwt.MapClaims{"user_name": "test-user@example"}))
-	r.POST("/adt-checkrun", adtcheckrun.Handler(fake, testDestination))
+	r.Use(withUser("test-user@example"))
+	adtcheckrun.Register(humagin.NewWithGroup(r, r.Group(""), huma.DefaultConfig("test", "0.0.0")), fake, testDestination)
 	return r
 }
 
@@ -124,13 +137,12 @@ func Test_Handler_ParsesXMLIntoTypedJSON(t *testing.T) {
 
 	then.AssertThat(t, w.Code, is.EqualTo(http.StatusOK))
 	// Output MUST be JSON — no XML leak at the API boundary.
-	then.AssertThat(t, w.Header().Get("Content-Type"),
-		is.EqualTo("application/json; charset=utf-8"))
+	then.AssertThat(t, strings.HasPrefix(w.Header().Get("Content-Type"), "application/json"), is.True())
 	then.AssertThat(t, strings.Contains(w.Body.String(), "<?xml"), is.False())
 	then.AssertThat(t, strings.Contains(w.Body.String(), "<chkrun:"), is.False())
 
 	// Typed decode.
-	var resp adtcheckrun.Response
+	var resp adtcheckrun.CheckRunResponse
 	then.AssertThat(t, json.Unmarshal(w.Body.Bytes(), &resp), is.Nil())
 	then.AssertThat(t, len(resp.Reports), is.EqualTo(1))
 	then.AssertThat(t, resp.Reports[0].Reporter, is.EqualTo("abapCheckRun"))
@@ -170,7 +182,7 @@ func Test_Handler_HandlesStatusOnlyReport(t *testing.T) {
 	r.ServeHTTP(w, req)
 
 	then.AssertThat(t, w.Code, is.EqualTo(http.StatusOK))
-	var resp adtcheckrun.Response
+	var resp adtcheckrun.CheckRunResponse
 	then.AssertThat(t, json.Unmarshal(w.Body.Bytes(), &resp), is.Nil())
 	then.AssertThat(t, len(resp.Reports), is.EqualTo(1))
 	then.AssertThat(t, resp.Reports[0].Status, is.EqualTo("notProcessed"))
@@ -216,7 +228,7 @@ func Test_Handler_RejectsNonADTObjectURI(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 
-	then.AssertThat(t, w.Code, is.EqualTo(http.StatusBadRequest))
+	then.AssertThat(t, w.Code, is.EqualTo(http.StatusUnprocessableEntity))
 	var env btpingo.ErrorEnvelope
 	then.AssertThat(t, json.Unmarshal(w.Body.Bytes(), &env), is.Nil())
 	then.AssertThat(t, env.Error.Code, is.EqualTo(btpingo.CodeInvalidRequest))
@@ -316,14 +328,14 @@ func Test_Handler_SurfacesBodyReadErrorAs502(t *testing.T) {
 	then.AssertThat(t, env.Error.Code, is.EqualTo(btpingo.CodeUpstreamUnreachable))
 }
 
-// Test_Register_AttachesPOSTRoute proves Register wires the route
-// onto a JWT-guarded api group. We use the constructed router rather
-// than calling Handler directly so the Register code path is covered.
-func Test_Register_AttachesPOSTRoute(t *testing.T) {
+// Test_Register_PublishesTheOperation proves Register mounts the route
+// AND puts it in the OpenAPI document with its request schema, which is
+// the point of having it on huma.
+func Test_Register_PublishesTheOperation(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.Use(stubJWTClaims(jwt.MapClaims{"user_name": "u@example"}))
-	api := r.Group("/api")
+	r.Use(withUser("u@example"))
+	hapi := humagin.NewWithGroup(r, r.Group("/api"), huma.DefaultConfig("test", "0.0.0"))
 	fake := &fakeMutator{
 		resp: &http.Response{
 			StatusCode:    http.StatusOK,
@@ -331,14 +343,61 @@ func Test_Register_AttachesPOSTRoute(t *testing.T) {
 			ContentLength: -1,
 		},
 	}
-	adtcheckrun.Register(api, fake, testDestination)
+	adtcheckrun.Register(hapi, fake, testDestination)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/adt-checkrun", strings.NewReader(reqBodyAbapSyntaxClass))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
-
 	then.AssertThat(t, w.Code, is.EqualTo(http.StatusOK))
+
+	op := hapi.OpenAPI().Paths["/adt-checkrun"]
+	then.AssertThat(t, op != nil && op.Post != nil, is.True())
+	then.AssertThat(t, op.Post.RequestBody != nil, is.True())
+}
+
+// Test_Handler_ReadsTheUserFromTheContext pins that the caller's user name
+// reaches the handler through the request context (internal/caller), not
+// through the gin context: the INFO line names it.
+func Test_Handler_ReadsTheUserFromTheContext(t *testing.T) {
+	fake := &fakeMutator{err: errors.New("stop here")}
+	var logs strings.Builder
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	r := newRouter(fake)
+	req := httptest.NewRequest(http.MethodPost, "/adt-checkrun", strings.NewReader(reqBodyAbapSyntaxClass))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(httptest.NewRecorder(), req)
+
+	then.AssertThat(t, strings.Contains(logs.String(), "user=test-user@example"), is.True())
+}
+
+// Test_Handler_ValidatesAtTheBoundary asserts near-miss inputs are
+// rejected with 422 and that SAP is never called.
+func Test_Handler_ValidatesAtTheBoundary(t *testing.T) {
+	for name, body := range map[string]string{
+		"missing":         `{}`,
+		"empty":           `{"object_uri":""}`,
+		"prefix only":     `{"object_uri":"/sap/bc/adt/"}`,
+		"other namespace": `{"object_uri":"/sap/bc/rest/x"}`,
+		"unanchored":      `{"object_uri":"x/sap/bc/adt/y"}`,
+		"too long":        `{"object_uri":"/sap/bc/adt/` + strings.Repeat("a", 520) + `"}`,
+		"wrong type":      `{"object_uri":1}`,
+		"not json at all": `nope`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := &fakeMutator{}
+			r := newRouter(fake)
+			req := httptest.NewRequest(http.MethodPost, "/adt-checkrun", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			then.AssertThat(t, w.Code >= 400 && w.Code < 500, is.True())
+			then.AssertThat(t, fake.gotDest, is.EqualTo(""))
+		})
+	}
 }
 
 // Test_Handler_HandlesMessageWithoutPositionFragment exercises the
@@ -370,7 +429,7 @@ func Test_Handler_HandlesMessageWithoutPositionFragment(t *testing.T) {
 	r.ServeHTTP(w, req)
 
 	then.AssertThat(t, w.Code, is.EqualTo(http.StatusOK))
-	var resp adtcheckrun.Response
+	var resp adtcheckrun.CheckRunResponse
 	then.AssertThat(t, json.Unmarshal(w.Body.Bytes(), &resp), is.Nil())
 	then.AssertThat(t, len(resp.Reports[0].Messages), is.EqualTo(1))
 	then.AssertThat(t, resp.Reports[0].Messages[0].Line, is.EqualTo(0))
@@ -395,4 +454,41 @@ func Test_Handler_SurfacesLogonRejectedAs503(t *testing.T) {
 	then.AssertThat(t, json.Unmarshal(w.Body.Bytes(), &env), is.Nil())
 	then.AssertThat(t, env.Error.Code, is.EqualTo(btpingo.CodeSAPLogonRejected))
 	then.AssertThat(t, strings.Contains(w.Body.String(), "guard:"), is.False())
+}
+
+// Test_Handler_ClientGoneIsNot502 pins that a caller who hung up while the
+// handler waited for SAP gets the 499 access-log status, while the same
+// Canceled error with the caller still connected is an upstream failure.
+func Test_Handler_ClientGoneIsNot502(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := newRouter(&fakeMutator{err: fmt.Errorf("dial: %w", context.Canceled)})
+
+	cancel() // the client is gone before the handler's SAP call fails
+	req := httptest.NewRequest(http.MethodPost, "/adt-checkrun", strings.NewReader(reqBodyAbapSyntaxClass)).WithContext(ctx)
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	then.AssertThat(t, w.Code, is.EqualTo(btpingo.StatusClientClosedRequest))
+
+	live := httptest.NewRequest(http.MethodPost, "/adt-checkrun", strings.NewReader(reqBodyAbapSyntaxClass))
+	live.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, live)
+	then.AssertThat(t, rec.Code, is.EqualTo(http.StatusBadGateway))
+}
+
+// Test_Handler_TimeoutIs504 pins the SAP-is-slow answer: 504 with the
+// template-local code upstream_timeout, distinct from 502.
+func Test_Handler_TimeoutIs504(t *testing.T) {
+	r := newRouter(&fakeMutator{err: fmt.Errorf("call: %w", context.DeadlineExceeded)})
+	req := httptest.NewRequest(http.MethodPost, "/adt-checkrun", strings.NewReader(reqBodyAbapSyntaxClass))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	then.AssertThat(t, w.Code, is.EqualTo(http.StatusGatewayTimeout))
+	var env btpingo.ErrorEnvelope
+	then.AssertThat(t, json.Unmarshal(w.Body.Bytes(), &env), is.Nil())
+	then.AssertThat(t, string(env.Error.Code), is.EqualTo("upstream_timeout"))
 }

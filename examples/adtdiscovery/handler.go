@@ -60,12 +60,12 @@ const codeUpstreamTimeout btpingo.ErrorCode = "upstream_timeout"
 // away. Nobody reads it; it exists so the access log shows 499, not 502.
 const codeClientClosedRequest btpingo.ErrorCode = "client_closed_request"
 
-// Response is the JSON shape the handler returns to the caller.
+// DiscoveryResponse is the JSON shape the handler returns to the caller.
 // A flat workspace → collection map of the ATOM service document,
 // with every other ADT-specific thing (categories, templateLinks,
 // accept-types) deliberately dropped — they're noise at the API
 // boundary and should stay on the SAP side.
-type Response struct {
+type DiscoveryResponse struct {
 	Workspaces []Workspace `json:"workspaces"`
 }
 
@@ -93,9 +93,9 @@ type DiscoveryInput struct{}
 // DiscoveryOutput wraps the JSON body huma writes to the client. The
 // embedded `Body` field is huma's convention for "this is the response
 // payload, not a header". The OpenAPI schema is derived from
-// Response's struct tags — no annotation comments, no manual spec.
+// DiscoveryResponse's struct tags — no annotation comments, no manual spec.
 type DiscoveryOutput struct {
-	Body Response
+	Body DiscoveryResponse
 }
 
 // Register attaches GET /adt-discovery to the huma API. The
@@ -251,8 +251,8 @@ type atomCollection struct {
 	Title string `xml:"title"`
 }
 
-func toResponse(s atomService) Response {
-	out := Response{Workspaces: make([]Workspace, 0, len(s.Workspaces))}
+func toResponse(s atomService) DiscoveryResponse {
+	out := DiscoveryResponse{Workspaces: make([]Workspace, 0, len(s.Workspaces))}
 	for _, w := range s.Workspaces {
 		cols := make([]Collection, 0, len(w.Collections))
 		for _, c := range w.Collections {

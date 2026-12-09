@@ -21,10 +21,13 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humagin"
 	"github.com/gin-gonic/gin"
+	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/hochfrequenz/btpingo"
 	"github.com/hochfrequenz/btpingo/ginpingo"
 	"github.com/hochfrequenz/btpingo/humapingo"
+
+	callerctx "github.com/hochfrequenz/go-sap-btp-cf-template/internal/caller"
 )
 
 func main() {
@@ -339,11 +342,11 @@ func buildRouter(authMW gin.HandlerFunc, caller btpingo.OnPremCaller, mutator bt
 	// even run. It also keeps GET-only reads (e.g. the huma-generated docs
 	// and spec routes registered below) untouched, since the middleware
 	// exempts GET/HEAD/OPTIONS outright.
-	api.Use(authMW, requireJSONBody())
-	api.GET("/me", func(c *gin.Context) {
-		claims, _ := c.Get(ginpingo.ClaimsContextKey)
-		c.JSON(http.StatusOK, gin.H{"claims": claims})
-	})
+	//
+	// callerContext sits right after authMW and copies the validated claims
+	// into the request context, where huma handlers read them with
+	// internal/caller. That is what lets every /api route be a huma route.
+	api.Use(authMW, callerContext(), requireJSONBody())
 
 	// Mount a huma.API on top of the same Gin group. huma generates a
 	// real OpenAPI 3.1 spec from the handler signatures and serves it +
@@ -371,6 +374,21 @@ func buildRouter(authMW gin.HandlerFunc, caller btpingo.OnPremCaller, mutator bt
 	humapingo.Install()
 	hapi := humagin.NewWithGroup(r, api, openAPIConfig())
 
+	// GET /api/me answers from the claims callerContext put on the request
+	// context. A huma route like every /api route: it is in the OpenAPI
+	// document (Test_EveryAPIRouteIsInTheOpenAPIDocument).
+	huma.Register(hapi, huma.Operation{
+		OperationID: "me",
+		Method:      http.MethodGet,
+		Path:        "/me",
+		Summary:     "The validated claims of the caller's token",
+		Tags:        []string{"auth"},
+	}, func(ctx context.Context, _ *struct{}) (*meOutput, error) {
+		out := &meOutput{}
+		out.Body.Claims = callerctx.Claims(ctx)
+		return out, nil
+	})
+
 	// The demo routes live in demos.go (apply-config replaces that file
 	// unless run with --keep-demos); fork routes go there too.
 	registerRoutes(hapi, api, caller, mutator, destination)
@@ -379,6 +397,36 @@ func buildRouter(authMW gin.HandlerFunc, caller btpingo.OnPremCaller, mutator bt
 	}
 
 	return r
+}
+
+// meOutput is the body of GET /api/me.
+type meOutput struct {
+	Body struct {
+		Claims map[string]any `json:"claims" doc:"the claims ginpingo.JWT validated (signature, audience, expiry)"`
+	}
+}
+
+// callerContext copies the validated JWT claims from the gin context into
+// the request context (internal/caller), so huma handlers, which only see a
+// context.Context, can read who called. It must run after the JWT
+// middleware; without claims (a stub auth in a test, a probe) it does
+// nothing.
+func callerContext() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if v, ok := c.Get(ginpingo.ClaimsContextKey); ok {
+			var claims map[string]any
+			switch m := v.(type) {
+			case jwt.MapClaims:
+				claims = m
+			case map[string]any:
+				claims = m
+			}
+			if claims != nil {
+				c.Request = c.Request.WithContext(callerctx.With(c.Request.Context(), claims))
+			}
+		}
+		c.Next()
+	}
 }
 
 func openAPIConfig() huma.Config {
