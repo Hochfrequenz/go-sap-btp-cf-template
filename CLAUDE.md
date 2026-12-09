@@ -31,14 +31,13 @@ Many fork-authors here are SAP-fluent (ABAP / cockpit / Cloud Connector) but not
    - huma handlers: `return nil, humapingo.Error(ctx, status, code, "user-safe message")`. Never `huma.Error4xx*` / `huma.Error5xx*`: they have no context, so the envelope carries an empty `request_id`. `buildRouter` calls `humapingo.Install()` before the first `huma.Register`; it is process-global, so never call it again elsewhere, and a handler test package calls it once in `TestMain`.
    - A client that hung up is not an upstream failure: a huma handler checks `btpingo.IsClientGone(ctx, err)` before logging (INFO `client disconnected`, answer `btpingo.StatusClientClosedRequest`); `ginpingo.AbortError` does it for gin. `OnPremFailureTimeout` answers 504 `upstream_timeout`, not 502. See README §"Logging in two levels".
    - The classifier `btpingo.ClassifyOnPremError(err)` returns the right kind+detail for the err path; `btpingo.OnPremNon2xxDetail(status)` for the non-2xx-from-SAP path. Kind `logon_rejected` (the logon breaker refused the call) answers 503 with `btpingo.CodeSAPLogonRejected`, not 502; see the examples.
-7. **Destination name comes from config**, not a fresh literal. The constant `destinationName = "..."` in your handler is rewritten by `apply-config` from `examples.destination_name` in `config.yml`. Don't hardcode a different literal — `apply-config` won't catch it.
+7. **Destination name comes from the environment**, never a literal. `SAP_DESTINATION` (required) is read by `LoadConfig` in `cmd/server/config.go` and passed to your handler as a `destination string` parameter (see `examples/adtdiscovery`'s `Register`, `Handler` and `Probe`). `SAP_CLIENT` (optional, three digits) goes through `btpingo.WithSAPClient` in `serviceOptions`; never put `sap-client` in a path.
 8. **Tests use a one-method fake** (handler unit tests). Test the rule, not the tag: assert that a near-miss input is rejected (400 gin / 422 huma) **and** that the fake received no call; never assert on the tag string.
    - gin: copy `examples/invoicesync/handler_test.go`'s `fakeOnPrem`.
    - huma: copy `examples/adtdiscovery/handler_test.go`'s `fakeCaller`.
    - mutating: copy `examples/adtcheckrun/handler_test.go`'s `fakeMutator`.
      The CSRF dance is the Service's concern, fully tested in `btpingo`'s `service_csrf_test.go`. Handler tests do not stub it.
    - When you want the real Service behaviour (CSRF, 401 retry, size limit, redirect policy) without SAP, use `btpingotest.HandlerCaller` around a fake SAP `http.Handler` (example: `Test_Handler_ViaHandlerCaller` in `examples/adtdiscovery/handler_test.go`; `btpingotest.NewXSUAA` mocks XSUAA for router tests). Test-only, never import `btpingotest` in production code.
-9. **Add a `// FORK:` comment** at the destination-name constant (mirroring the `destinationName` constant in `examples/adtdiscovery/handler.go`) if your handler is intended as a fork crib-sheet.
 
 ## Forbidden patterns (CI gates these where marked)
 
@@ -46,7 +45,7 @@ Many fork-authors here are SAP-fluent (ABAP / cockpit / Cloud Connector) but not
 - `*btpingo.Service` outside `cmd/server/main.go`, in any `*.go` file — **gated** by `product-guards.yml`'s "Handlers must depend on btpingo interfaces" step.
 - `slog.Warn(...)`, `slog.WarnContext(...)`, `slog.LevelWarn`, or any other WARN-level log call — **gated** by `product-guards.yml`'s "No WARN-level log calls" step. Either return an error (then the boundary logs it once) or log INFO/DEBUG. See README §"Logging in two levels".
 - Raw `c.Request.Body` to `CallOnPremise` — turns the handler into a transparent proxy with the technical-user authority. `ginpingo.ProxyHandler` is the one place this exists, gated behind `ginpingo.RequireScope`.
-- A new destination-name string literal in `examples/**/*.go` outside the rewriter's scope — `apply-config` will not catch it on the fork's run, every endpoint will 502.
+- A destination-name or `sap-client` string literal anywhere in `*.go`: the deployment's `SAP_DESTINATION` / `SAP_CLIENT` decide, and a literal sends one deployment's calls to another system.
 - `redirect-uris` non-empty in `xs-security.json` — **gated** by `product-guards.yml`'s "xs-security.json redirect-uris must stay empty" step. Edit-update-restore is per-deploy only; never commit. See README §5a.
 - A token-checking middleware that enforces `iss` against `xsuaa.URL` — XSUAA emits a SAP-internal `iss` literal (`http://<zone>.localhost:8080/uaa/oauth/token`), not a public URL. Issuer is intentionally not enforced; signature + audience + expiry are. See `btpingo`'s `auth.go`.
 
@@ -61,7 +60,7 @@ Many fork-authors here are SAP-fluent (ABAP / cockpit / Cloud Connector) but not
 | `web/`                              | SAP approuter (Node.js)                             | Only `xs-app.json` and `package.json` typically need editing. On by default but optional — see `web/README.md` / README §"Do you need the approuter?" before assuming a fork needs it.                                                 |
 | `docs/btp-deploy-walkthrough.de.md` | chronological deploy diary                          | German + HF-flavoured. Has a "Since-section" at the bottom; new substantive PRs land an entry there.                                                                                                                                   |
 | `docs/abap-backend-playbook.md`     | building your own ABAP HTTP API for the Go app      | Read before writing the ABAP half: conventions both halves share, SAP pitfalls, copyable ABAP code.                                                                                                                                    |
-| `config.yml`                        | single source of truth for fork-customisable values | Adding a new value → also add a rewriter in `cmd/apply-config/` and a config field.                                                                                                                                                    |
+| `config.yml`                        | single source of truth for fork-customisable values | Adding a new value → also add a rewriter in `cmd/apply-config/` and a config field. Runtime values (`SAP_DESTINATION`, `SAP_CLIENT`) are NOT here: they are env vars, validated by `LoadConfig`.                                       |
 
 ## When stuck
 
