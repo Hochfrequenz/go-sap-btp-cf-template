@@ -40,7 +40,8 @@ func (s scriptedCaller) CallOnPremiseMutating(_ context.Context, _, _, _ string,
 }
 
 // captureLogs replaces the default slog logger for one test and returns
-// the buffer the lines land in (text format, DEBUG and up).
+// the buffer the lines land in (text format, DEBUG and up). It swaps a
+// process-global, so tests using it must not call t.Parallel.
 func captureLogs(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	var buf bytes.Buffer
@@ -101,6 +102,7 @@ func Test_ClientGone_CancelledBeforeUpstreamReturns(t *testing.T) {
 			then.AssertThat(t, w.Code, is.EqualTo(btpingo.StatusClientClosedRequest))
 			out := logs.String()
 			then.AssertThat(t, strings.Count(out, "client disconnected"), is.EqualTo(1))
+			then.AssertThat(t, strings.Contains(out, "request_id="), is.True())
 			then.AssertThat(t, strings.Contains(out, "level=ERROR"), is.False())
 			then.AssertThat(t, strings.Contains(out, "api error"), is.False())
 		})
@@ -147,9 +149,13 @@ func Test_UpstreamTimeout_Is504(t *testing.T) {
 }
 
 // brokenWriter fails every body write the way a closed socket does.
-type brokenWriter struct{ *httptest.ResponseRecorder }
+type brokenWriter struct {
+	*httptest.ResponseRecorder
+	writes *int
+}
 
-func (brokenWriter) Write([]byte) (int, error) {
+func (b brokenWriter) Write([]byte) (int, error) {
+	*b.writes++
 	return 0, &fakeOpError{err: syscall.EPIPE}
 }
 
@@ -162,7 +168,7 @@ func (e *fakeOpError) Unwrap() error { return e.err }
 
 // huma panics when it cannot write a response, and it only recognises a
 // vanished client once the request context is cancelled. A write that
-// fails first (EPIPE with a live context) therefore panics. gin's
+// fails first (EPIPE with a live context) therefore panics (reasoned from huma.go; the test shows the write failed and nothing noisy followed). gin's
 // recovery (v1.12) treats EPIPE and ECONNRESET as a dead connection:
 // it aborts without calling recoverPanic's handler, so no ERROR line, no
 // stack trace and no second, equally doomed, envelope. This pins that
@@ -180,9 +186,12 @@ func Test_ClientGone_BrokenPipeDuringHumaWrite(t *testing.T) {
 	}}
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	r := buildRouter(claimsMW, caller, caller, stubReady{}, logger)
-	w := brokenWriter{httptest.NewRecorder()}
+	writes := 0
+	w := brokenWriter{httptest.NewRecorder(), &writes}
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/adt-discovery", nil))
 
+	// The writes really failed; otherwise the assertions below pass vacuously.
+	then.AssertThat(t, writes > 0, is.True())
 	out := logs.String()
 	then.AssertThat(t, strings.Contains(out, "level=ERROR"), is.False())
 	then.AssertThat(t, strings.Contains(out, "panic"), is.False())

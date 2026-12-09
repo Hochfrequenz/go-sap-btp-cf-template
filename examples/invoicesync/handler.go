@@ -44,6 +44,7 @@ type Request struct {
 // codeUpstreamTimeout is this template's own code for an on-premise call
 // that ran into its deadline: SAP is slow, not down. btpingo has no
 // built-in code for it (README: declare your own ErrorCode constants).
+// Declared per example on purpose: examples are deletable and self-contained.
 const codeUpstreamTimeout btpingo.ErrorCode = "upstream_timeout"
 
 // Register attaches the /invoice-sync endpoint to the JWT-guarded `api`

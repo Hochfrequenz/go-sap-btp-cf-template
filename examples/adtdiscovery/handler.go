@@ -127,8 +127,9 @@ func Register(api huma.API, svc btpingo.OnPremCaller) {
 // Fatal on XML parse failure — a well-formed SAP response is a
 // prerequisite for the three-leg call to be considered working at
 // all. Errors surface as btpingo.ErrorEnvelope via humapingo.Error
-// (502 upstream_unreachable, or 503 sap_logon_rejected while the logon
-// breaker refuses calls), with request_id read from ctx; the SAP-side
+// (502 upstream_unreachable, 504 upstream_timeout, or 503
+// sap_logon_rejected while the logon breaker refuses calls; a client
+// that hung up is logged at INFO and answered 499), with request_id read from ctx; the SAP-side
 // Go error is logged for operator-side context, never sent.
 //
 // Requires humapingo.Install() before the API is built (cmd/server's
