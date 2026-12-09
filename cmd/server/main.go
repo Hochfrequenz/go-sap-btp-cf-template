@@ -34,6 +34,14 @@ func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: logLevelFromEnv()}))
 	slog.SetDefault(logger)
 
+	// Deployment configuration first, so a missing variable is reported
+	// before anything else can fail, and every problem at once.
+	cfg, err := LoadConfig(os.Getenv)
+	if err != nil {
+		logger.Error("invalid configuration; refusing to start", "err", err)
+		os.Exit(1)
+	}
+
 	env, err := btpingo.LoadEnv()
 	if err != nil {
 		logger.Error("cloud foundry environment not available; refusing to start", "err", err)
@@ -60,10 +68,7 @@ func main() {
 	// the SAP technical user: the logon breaker".
 	breaker := btpingo.NewLogonBreaker()
 
-	svc, err := btpingo.NewService(env,
-		btpingo.WithUserAgent(buildUserAgent()),
-		btpingo.WithLogonBreaker(breaker),
-	)
+	svc, err := btpingo.NewService(env, serviceOptions(cfg, breaker)...)
 	if err != nil {
 		logger.Error("btp service init failed", "err", err)
 		os.Exit(1)
@@ -74,9 +79,9 @@ func main() {
 	// gate answers "not ready" without probing while the breaker
 	// refuses calls: an anonymous caller hammering /readyz cannot add
 	// failed logons. Probe results are cached (30 s) and shared.
-	ready := newReadiness(svc, breaker)
+	ready := newReadiness(svc, cfg.Destination, breaker)
 
-	r := buildRouter(ginpingo.JWT(validator), svc, svc, ready, logger)
+	r := buildRouter(ginpingo.JWT(validator), svc, svc, cfg.Destination, ready, logger)
 
 	port := os.Getenv("PORT")
 	if port == "" {
@@ -111,6 +116,21 @@ func main() {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		logger.Error("graceful shutdown failed", "err", err)
 	}
+}
+
+// serviceOptions is the one place the *btpingo.Service is configured from
+// the deployment configuration. The sap-client goes on every call to the
+// destination, the CSRF fetch included (README §"Pin the SAP client").
+// Unset: nothing is sent and the system's default client applies.
+func serviceOptions(cfg Config, breaker *btpingo.LogonBreaker) []btpingo.ServiceOption {
+	opts := []btpingo.ServiceOption{
+		btpingo.WithUserAgent(buildUserAgent()),
+		btpingo.WithLogonBreaker(breaker),
+	}
+	if cfg.SAPClient != "" {
+		opts = append(opts, btpingo.WithSAPClient(cfg.Destination, cfg.SAPClient))
+	}
+	return opts
 }
 
 // logLevelFromEnv reads LOG_LEVEL and maps it to slog.Level. INFO by
@@ -212,8 +232,8 @@ func newHTTPServer(port string, r *gin.Engine) *http.Server {
 // newReadiness builds the /readyz handler: adtdiscovery.Probe through
 // caller, gated by breaker. A fork replaces the probe with the cheapest
 // read-only GET of its own backend. A nil breaker disables the gate.
-func newReadiness(caller btpingo.OnPremCaller, breaker *btpingo.LogonBreaker) *btpingo.Readiness {
-	return btpingo.NewReadiness(adtdiscovery.Probe(caller),
+func newReadiness(caller btpingo.OnPremCaller, destination string, breaker *btpingo.LogonBreaker) *btpingo.Readiness {
+	return btpingo.NewReadiness(adtdiscovery.Probe(caller, destination),
 		btpingo.WithReadinessGate(breaker.Gate))
 }
 
@@ -223,7 +243,7 @@ func newReadiness(caller btpingo.OnPremCaller, breaker *btpingo.LogonBreaker) *b
 // any internal btp refactor.
 //
 // The set of routes below is the *constrained-proxy* pattern: every
-// endpoint has a fixed method, a fixed destination name, and a fixed
+// endpoint has a fixed method, the deployment's destination (SAP_DESTINATION), and a fixed
 // SAP path baked in at the registration site. That is deliberate —
 // strict typing at the Gin boundary requires a finite endpoint set.
 // A transparent `api.Any("/sap/:destination/*path", …)` route is
@@ -236,7 +256,7 @@ func newReadiness(caller btpingo.OnPremCaller, breaker *btpingo.LogonBreaker) *b
 // ready is the /readyz handler (btpingo.NewReadiness in main). It is a
 // parameter rather than built here so router tests can pass a stub and
 // never probe anything.
-func buildRouter(authMW gin.HandlerFunc, caller btpingo.OnPremCaller, mutator btpingo.OnPremMutator, ready http.Handler, logger *slog.Logger) *gin.Engine {
+func buildRouter(authMW gin.HandlerFunc, caller btpingo.OnPremCaller, mutator btpingo.OnPremMutator, destination string, ready http.Handler, logger *slog.Logger) *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
 	// The backend app is directly reachable on its .cfapps.* route, not
@@ -362,8 +382,8 @@ func buildRouter(authMW gin.HandlerFunc, caller btpingo.OnPremCaller, mutator bt
 	//                               in the gin context map and needs
 	//                               a small adapter to surface in
 	//                               huma's context.Context.
-	adtdiscovery.Register(hapi, caller)
-	adtcheckrun.Register(api, mutator)
+	adtdiscovery.Register(hapi, caller, destination)
+	adtcheckrun.Register(api, mutator, destination)
 
 	return r
 }

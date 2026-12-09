@@ -50,8 +50,8 @@ const codeUpstreamTimeout btpingo.ErrorCode = "upstream_timeout"
 // Register attaches the /invoice-sync endpoint to the JWT-guarded `api`
 // group. Call this from cmd/server/main.go's buildRouter alongside the
 // other route registrations.
-func Register(api *gin.RouterGroup, svc btpingo.OnPremCaller) {
-	api.POST("/invoice-sync", Handler(svc))
+func Register(api *gin.RouterGroup, svc btpingo.OnPremCaller, destination string) {
+	api.POST("/invoice-sync", Handler(svc, destination))
 }
 
 // Handler is the actual request handler. Depends on the narrow
@@ -59,13 +59,7 @@ func Register(api *gin.RouterGroup, svc btpingo.OnPremCaller) {
 // unit tests substitute a one-method fake without needing to stand
 // up the XSUAA / Destination / Cloud Connector stack. See
 // handler_test.go in this package for the canonical mock pattern.
-func Handler(svc btpingo.OnPremCaller) gin.HandlerFunc {
-	// FORK: "HF_S4" is the name of Hochfrequenz's on-prem destination.
-	// apply-config rewrites this literal across examples/**/*.go via
-	// `examples.destination_name` in config.yml — change config.yml,
-	// re-run apply-config, this constant updates with everything else.
-	const destinationName = "HF_S4"
-
+func Handler(svc btpingo.OnPremCaller, destination string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// Bind + validate the request body. Struct tags do the heavy
 		// lifting; a bad payload fails here with a 400 and never
@@ -95,7 +89,7 @@ func Handler(svc btpingo.OnPremCaller) gin.HandlerFunc {
 		headers := http.Header{"Content-Type": []string{"application/json"}}
 		resp, err := svc.CallOnPremise(
 			c.Request.Context(),
-			destinationName,
+			destination,
 			http.MethodPost,
 			"/sap/bc/rest/zmy_invoice_sync",
 			headers,

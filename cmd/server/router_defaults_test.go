@@ -39,7 +39,7 @@ func newDefaultsRouter(t *testing.T, caller btpingo.OnPremCaller) (*gin.Engine, 
 	t.Helper()
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logs, nil))
-	return buildRouter(func(c *gin.Context) { c.Next() }, caller, fakeRouteMutator{}, stubReady{}, logger), &logs
+	return buildRouter(func(c *gin.Context) { c.Next() }, caller, fakeRouteMutator{}, testDestination, stubReady{}, logger), &logs
 }
 
 func serve(r http.Handler, method, path string) *httptest.ResponseRecorder {
@@ -91,7 +91,7 @@ func Test_WrongVerb_Is405WithAllowAndEnvelope(t *testing.T) {
 func Test_WrongVerbOnAPI_Is405BeforeAuth(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	rejectAuth := func(c *gin.Context) { c.AbortWithStatus(http.StatusUnauthorized) }
-	r := buildRouter(rejectAuth, discoveryCaller{}, fakeRouteMutator{}, stubReady{}, logger)
+	r := buildRouter(rejectAuth, discoveryCaller{}, fakeRouteMutator{}, testDestination, stubReady{}, logger)
 
 	rec := serve(r, http.MethodPost, "/api/adt-discovery")
 	if rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != "GET" {

@@ -58,6 +58,10 @@ func claimsMW(c *gin.Context) {
 	c.Next()
 }
 
+// testDestination is an arbitrary destination name; the router takes it as a
+// parameter (SAP_DESTINATION in production).
+const testDestination = "SAPTEST"
+
 const discoveryXML = `<?xml version="1.0" encoding="utf-8"?>
 <app:service xmlns:app="http://www.w3.org/2007/app" xmlns:atom="http://www.w3.org/2005/Atom">
   <app:workspace><atom:title>Core</atom:title></app:workspace>
@@ -75,7 +79,7 @@ func serveGone(t *testing.T, caller scriptedCaller, method, path, body string,
 	ctx context.Context) *httptest.ResponseRecorder {
 	t.Helper()
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	r := buildRouter(claimsMW, caller, caller, stubReady{}, logger)
+	r := buildRouter(claimsMW, caller, caller, testDestination, stubReady{}, logger)
 	req := httptest.NewRequest(method, path, strings.NewReader(body)).WithContext(ctx)
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
@@ -185,7 +189,7 @@ func Test_ClientGone_BrokenPipeDuringHumaWrite(t *testing.T) {
 		}, nil
 	}}
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	r := buildRouter(claimsMW, caller, caller, stubReady{}, logger)
+	r := buildRouter(claimsMW, caller, caller, testDestination, stubReady{}, logger)
 	writes := 0
 	w := brokenWriter{httptest.NewRecorder(), &writes}
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/adt-discovery", nil))

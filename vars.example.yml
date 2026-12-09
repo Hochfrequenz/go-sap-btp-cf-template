@@ -2,3 +2,10 @@
 #   cf push -f manifest.yml --vars-file vars.yml
 backend-host: go-btp-mwe
 domain: cfapps.eu10.hana.ondemand.com
+# The BTP Destination this deployment talks to (required).
+sap-destination: my-sap-destination
+# The SAP client, exactly three digits, quoted. Leave it "" to send no
+# sap-client, so the SAP system's default client applies. Set it when one
+# system has several clients or no default client (README §"Pin the SAP client").
+sap-client: ""
+

@@ -22,6 +22,10 @@ import (
 	"github.com/hochfrequenz/go-sap-btp-cf-template/examples/adtcheckrun"
 )
 
+// testDestination is an arbitrary destination name: handlers take it as a
+// parameter (SAP_DESTINATION in production), so no test depends on a real one.
+const testDestination = "SAPTEST"
+
 // fakeMutator is the canonical handler-test double for CSRF-flavoured
 // endpoints: a one-method fake satisfying btpingo.OnPremMutator. It
 // records the arguments the handler passed (so the test can assert
@@ -67,7 +71,7 @@ func newRouter(fake *fakeMutator) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	r.Use(stubJWTClaims(jwt.MapClaims{"user_name": "test-user@example"}))
-	r.POST("/adt-checkrun", adtcheckrun.Handler(fake))
+	r.POST("/adt-checkrun", adtcheckrun.Handler(fake, testDestination))
 	return r
 }
 
@@ -192,7 +196,7 @@ func Test_Handler_SendsCorrectADTRequest(t *testing.T) {
 	then.AssertThat(t, w.Code, is.EqualTo(http.StatusOK))
 
 	// Request shape that went to SAP.
-	then.AssertThat(t, fake.gotDest, is.EqualTo("HF_S4"))
+	then.AssertThat(t, fake.gotDest, is.EqualTo(testDestination))
 	then.AssertThat(t, fake.gotMethod, is.EqualTo(http.MethodPost))
 	then.AssertThat(t, fake.gotPath, is.EqualTo("/sap/bc/adt/checkruns"))
 	then.AssertThat(t, fake.gotHeaders.Get("Content-Type"),
@@ -327,7 +331,7 @@ func Test_Register_AttachesPOSTRoute(t *testing.T) {
 			ContentLength: -1,
 		},
 	}
-	adtcheckrun.Register(api, fake)
+	adtcheckrun.Register(api, fake, testDestination)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/adt-checkrun", strings.NewReader(reqBodyAbapSyntaxClass))
 	req.Header.Set("Content-Type", "application/json")
