@@ -8,4 +8,3 @@ sap-destination: my-sap-destination
 # sap-client, so the SAP system's default client applies. Set it when one
 # system has several clients or no default client (README §"Pin the SAP client").
 sap-client: ""
-

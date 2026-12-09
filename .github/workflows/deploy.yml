@@ -142,14 +142,21 @@ jobs:
       # app after cf push. Mirrors cmd/server's LoadConfig.
       - name: Validate SAP_DESTINATION and SAP_CLIENT
         run: |
-          if [ -z "$SAP_DESTINATION" ]; then
-            echo "::error::SAP_DESTINATION must not be empty."
-            exit 1
-          fi
-          if [ -n "$SAP_CLIENT" ] && ! printf '%s' "$SAP_CLIENT" | grep -Eq '^[0-9]{3}$'; then
-            echo "::error::SAP_CLIENT must be empty or exactly three digits, got '$SAP_CLIENT'."
-            exit 1
-          fi
+          # The destination goes into vars.yml inside double quotes, so it
+          # must be one token without whitespace, quotes, backslash or $.
+          case "$SAP_DESTINATION" in
+            "" | *[[:space:]\"\\$]*)
+              echo "::error::SAP_DESTINATION must be non-empty and contain no whitespace, quote, backslash or dollar sign."
+              exit 1
+              ;;
+          esac
+          case "$SAP_CLIENT" in
+            "" | [0-9][0-9][0-9]) ;;
+            *)
+              echo "::error::SAP_CLIENT must be empty or exactly three digits."
+              exit 1
+              ;;
+          esac
 
       - name: cf auth + target
         env:

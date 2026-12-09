@@ -8,7 +8,7 @@ import (
 
 // Config is the deployment-specific runtime configuration: the part of
 // the setup that differs between two deployments of the same binary
-// (one app per SAP system, see README §"One binary, several SAP systems").
+// (see README §"Runtime configuration").
 // Everything CF supplies on its own (VCAP_SERVICES, PORT) is read where
 // it is used.
 type Config struct {

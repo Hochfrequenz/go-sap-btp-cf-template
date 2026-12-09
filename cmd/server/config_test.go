@@ -50,7 +50,7 @@ func Test_LoadConfig_RefusesMalformedClient(t *testing.T) {
 }
 
 func Test_LoadConfig_RefusesDestinationWithWhitespace(t *testing.T) {
-	for _, d := range []string{" SYS1", "SYS1\n", "SYS1 "} {
+	for _, d := range []string{" SYS1", "SYS1\n", "SYS1 ", "  "} {
 		_, err := LoadConfig(env(map[string]string{"SAP_DESTINATION": d}))
 		then.AssertThat(t, err, is.Not(is.Nil()))
 	}

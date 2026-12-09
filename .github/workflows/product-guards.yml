@@ -375,7 +375,7 @@ jobs:
               # The one optional variable: an empty quoted value ("") is
               # the documented "no sap-client" setting, so only the key
               # has to be present (and not null, checked below).
-              re="^[[:space:]]*${key}:"
+              re="^[[:space:]]*${key}:[[:space:]]*(\"\"|''|[^[:space:]#~])"
             elif [ "$key" = "$v" ]; then
               re="^[[:space:]]*${key}:[[:space:]]*([^[:space:]#\"'~]|\"[^\"]|'[^'])"
             else
