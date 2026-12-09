@@ -70,7 +70,7 @@ func Handler(svc btpingo.OnPremCaller) gin.HandlerFunc {
 		var req Request
 		if err := c.ShouldBindJSON(&req); err != nil {
 			ginpingo.AbortError(c, http.StatusBadRequest, btpingo.CodeInvalidRequest,
-				err.Error(), nil)
+				err.Error(), nil) // product-guards: validator-message
 			return
 		}
 

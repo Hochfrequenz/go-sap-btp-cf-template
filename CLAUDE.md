@@ -2,11 +2,19 @@
 
 You are helping a developer work on a Go template for SAP BTP Cloud Foundry services. This file is the rules + pointers an AI assistant needs to stay on-rails. Read it on every prompt before changing code.
 
-The reasons behind each rule live in `README.md` — this file deliberately does not duplicate that prose. When a rule cites a section, follow the link to confirm the why before deviating.
+The reasons behind each rule live in `README.md` — this file deliberately does not duplicate that prose, except §"How a change lands", which carries its reasons inline. When a rule cites a section, follow the link to confirm the why before deviating.
 
 ## Audience reminder
 
 Many fork-authors here are SAP-fluent (ABAP / cockpit / Cloud Connector) but not Go-fluent — they trust your output. That makes drift from these rules invisible to them. Stay strict.
+
+## How a change lands
+
+- **Review with independent context.** Every change, docs and issue text included, gets at least one review by an agent or a human who is given the task, the diff and the relevant spec, never the author's conversation, because a reviewer who watched the reasoning agrees with it. Treat findings as correct until you disprove them in the code or the source, and say why when you do. Your own checks (tests, mutation testing, a manual deploy) show the change does what you intended, not that the intention was right, so they do not replace the review.
+- **Measured vs assumed.** A claim about SAP, BTP or performance in a PR, issue or doc says whether it was measured (date, method, release, for example SAP_BASIS 750 or 816) or reasoned from docs or source. Never blur the two: a reader acts on "measured" without re-checking.
+- **Exact issue references.** Across repositories, always write `owner/repo#N`; a bare `#N` resolves against the PR's own repository and silently links or closes the wrong thing. Use any form of close, fix or resolve only when the PR finishes the issue, otherwise write `Part of` or `Addresses`. GitHub matches a keyword anywhere, in any case, even in a sentence that negates it (including a negation on the previous line), so never put one next to an issue number you do not mean to close.
+- **Performance needs a measurement.** Do not optimise without a measured before and after on a realistic input, because a rewrite justified by reasoning alone risks behaviour for a gain nobody has shown. If you change such code anyway, label the PR "refactor, performance unmeasured".
+- **A reminder comment is not a mechanism.** Replace "keep this in sync with X" with a derived value or a CI guard, because nobody reads the comment at the moment the other side changes. Where neither is possible (for example, one value is a library default), add a test that pins the two values together and states what it cannot see.
 
 ## When asked to add an HTTP handler
 
@@ -33,12 +41,12 @@ Many fork-authors here are SAP-fluent (ABAP / cockpit / Cloud Connector) but not
 
 ## Forbidden patterns (CI gates these where marked)
 
-- `c.JSON(..., gin.H{"error": ...})` — leaks `err.Error()` into the response. Use `ginpingo.AbortError`. See README §"Return errors with a stable envelope".
-- `*btpingo.Service` outside `cmd/server/main.go` — **gated** by `template-guards.yml`'s "Handlers must depend on btpingo interfaces" step.
-- `slog.Warn(...)` / any `.Warn(` log call — **gated** by `template-guards.yml`'s "No `.Warn(` log calls" step. Either return an error (then the boundary logs it once) or log INFO/DEBUG. See README §"Logging — two levels, no warnings".
+- `c.JSON(..., gin.H{"error": ...})`, `http.Error`, `c.AbortWithStatusJSON`, `err.Error()` passed to any response writer (gin writers, `ginpingo.AbortError`'s message, a huma error constructor), or an error value as an extra argument to a huma error constructor (huma serialises it into the body; literal `&huma.ErrorDetail{...}` values are allowed) — **gated** by `product-guards.yml`'s "Error bodies must not be hand-rolled" step. Use `ginpingo.AbortError` with a user-safe message. The one exception, a go-playground/validator message, needs `// product-guards: validator-message` on its line. See README §"Return errors with a stable envelope".
+- `*btpingo.Service` outside `cmd/server/main.go`, in any `*.go` file — **gated** by `product-guards.yml`'s "Handlers must depend on btpingo interfaces" step.
+- `slog.Warn(...)`, `slog.WarnContext(...)`, `slog.LevelWarn`, or any other WARN-level log call — **gated** by `product-guards.yml`'s "No WARN-level log calls" step. Either return an error (then the boundary logs it once) or log INFO/DEBUG. See README §"Logging in two levels".
 - Raw `c.Request.Body` to `CallOnPremise` — turns the handler into a transparent proxy with the technical-user authority. `ginpingo.ProxyHandler` is the one place this exists, gated behind `ginpingo.RequireScope`.
 - A new destination-name string literal in `examples/**/*.go` outside the rewriter's scope — `apply-config` will not catch it on the fork's run, every endpoint will 502.
-- `redirect-uris` non-empty in `xs-security.json` — **gated** by `template-guards.yml`'s "xs-security.json redirect-uris must stay empty" step. Edit-update-restore is per-deploy only; never commit. See README §5a.
+- `redirect-uris` non-empty in `xs-security.json` — **gated** by `product-guards.yml`'s "xs-security.json redirect-uris must stay empty" step. Edit-update-restore is per-deploy only; never commit. See README §5a.
 - A token-checking middleware that enforces `iss` against `xsuaa.URL` — XSUAA emits a SAP-internal `iss` literal (`http://<zone>.localhost:8080/uaa/oauth/token`), not a public URL. Issuer is intentionally not enforced; signature + audience + expiry are. See `btpingo`'s `auth.go`.
 
 ## Project structure (where to put things)
@@ -48,7 +56,7 @@ Many fork-authors here are SAP-fluent (ABAP / cockpit / Cloud Connector) but not
 | `cmd/server/main.go`                | wiring, route registration, JWT validator setup     | Construction site for `*btpingo.Service`. The only place `*btpingo.Service` is allowed.                                                                                                                                                |
 | `cmd/apply-config/`                 | fork-time string rewriter                           | Only rewrites this repo's own module path; does not touch `btpingo`. Adds new walkers when a new template-coupled literal lands.                                                                                                       |
 | `github.com/hochfrequenz/btpingo`   | library-intent surface (external module)            | What handlers may depend on is listed at [pkg.go.dev/.../btpingo](https://pkg.go.dev/github.com/hochfrequenz/btpingo) (`doc.go`) and [.../ginpingo](https://pkg.go.dev/github.com/hochfrequenz/btpingo/ginpingo) for the Gin adapters. |
-| `examples/`                         | handler crib-sheets                                 | Each example is self-contained: `handler.go` + `handler_test.go`. Tests use one-method fakes (or `btpingotest.HandlerCaller`).                                                                                                                                          |
+| `examples/`                         | handler crib-sheets                                 | Each example is self-contained: `handler.go` + `handler_test.go`. Tests use one-method fakes (or `btpingotest.HandlerCaller`).                                                                                                         |
 | `web/`                              | SAP approuter (Node.js)                             | Only `xs-app.json` and `package.json` typically need editing. On by default but optional — see `web/README.md` / README §"Do you need the approuter?" before assuming a fork needs it.                                                 |
 | `docs/btp-deploy-walkthrough.de.md` | chronological deploy diary                          | German + HF-flavoured. Has a "Since-section" at the bottom; new substantive PRs land an entry there.                                                                                                                                   |
 | `docs/abap-backend-playbook.md`     | building your own ABAP HTTP API for the Go app      | Read before writing the ABAP half: conventions both halves share, SAP pitfalls, copyable ABAP code.                                                                                                                                    |
@@ -60,5 +68,5 @@ Many fork-authors here are SAP-fluent (ABAP / cockpit / Cloud Connector) but not
 - **Deploy** → README §Deployment, then `docs/btp-deploy-walkthrough.de.md` §"Seit dem ersten Deploy gelandete Follow-ups" for what's changed since the chronological diary was written.
 - **Your own ABAP HTTP API behind the Go app** → `docs/abap-backend-playbook.md` (conventions, SAP pitfalls symptom-first, reference ABAP code).
 - **Library surface** → `btpingo`'s `doc.go` / [pkg.go.dev/github.com/hochfrequenz/btpingo](https://pkg.go.dev/github.com/hochfrequenz/btpingo) (and `ginpingo`'s for the Gin adapters). If your fix needs an unexported identifier there, propose adding it upstream in `btpingo`, not by re-forking `internal/btp`.
-- **CI gate fired** → read the gate's error message in `template-guards.yml`. The gate names the exact fix.
+- **CI gate fired** → read the gate's error message in `product-guards.yml` (product rules) or `template-guards.yml` (fork-time `apply-config` checks). The gate names the exact fix.
 - **Test patterns** → the fakes in `examples/*/handler_test.go` are the canonical references.
