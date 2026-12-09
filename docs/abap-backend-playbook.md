@@ -135,6 +135,12 @@ Do: give every such class an optional interface for each external read, and buil
 Cause: a runtime other than SAP's, used for ABAP Unit in CI, can fail to download, find no tests or print no summary, and a report-only job still passes.
 Do: keep it report-only (it is not evidence of what SAP does), but fail on a **broken** run: a download or checksum failure, an unexpected exit code, no summary line, zero tests found or passed, zero files checked. Pin its version. Skip visibly only where its secret cannot exist (forks, Dependabot).
 
+**A mock of the ABAP API drifts from the real API.**
+Cause: the Go mock is written from the ABAP source or from memory, and nothing ties it to what the real ICF node answers. This is reasoning, not a measurement.
+Do: record the request and the answer through the real ICF node, one recording per case and per system release, and make the recordings the mock's contract. Strip cookies, the `Authorization` header, host and user name before you commit them. Name each recording with the package version of the ABAP half it came from, and re-record when that version changes. Contract-test the structure (member names, types, `null` versus absent, status, codes), not the values, because values differ per system and per day.
+
+One downstream product did this in part, for a different purpose: `internal/sqlapi/testdata/abap_auth/` holds what its ICF node answered to a raw Basic call on SAP*BASIS 750 and 816, measured on 2026-12-07 (the `S_TABU` 403 on 2026-12-08, ABAP package 0.7.0), and `internal/sqlapi/abap_auth_fixtures_test.go` pins how the Go client reacts to each. Where it falls short of the advice above: the recordings were taken without the Cloud Connector, so they do not show what Go receives through it; HTML pages are cut to their first 2 KB, the user name and SID are masked, and only the status and `WWW-Authenticate` are kept as headers, so they are not verbatim; files are named by system (`r3*`, `s4\_`), not by package version (the version appears only inside the `GET /system` body); and they drive the Go client's error handling, not a general mock.
+
 ### Syntax floor and compile traps
 
 **A name longer than 30 characters is a hard compile error.** abaplint has no dedicated rule for this. The `forbidden_identifier` regex in the [`abaplint.json`](#abaplintjson) below closes the gap. Test method names are the usual offenders.
@@ -227,6 +233,20 @@ ENDMETHOD.
 ```
 
 Inject the interface through the constructor (defaulting to the class itself), so a test double covers the absent branch on systems that all have the add-on. Use DD02L with `AS4LOCAL = 'A'`, not ADT's object-existence probe, which gives false negatives for namespaced DDIC objects. **Absence is not emptiness.** An add-on that is not installed raises its own code (the first product raised `optional_source_absent`, answered 501, and Go mapped it to its own 501 `not_implemented`: not 404, which sends people looking for a typo, and not 503, because there is nothing to retry). An add-on that is installed but has no data answers 200 with an empty list. Map the new code explicitly on both halves. The ABAP `WHEN OTHERS` answers 400 and would blame the caller.
+
+### Extensibility
+
+This section is reasoning from SAP's documented behaviour. It is not measured, and none of the downstream products has a BAdI.
+
+**A customer BAdI implementation can answer with your error codes.**
+Cause: if the handler lets an exception from a BAdI implementation propagate, or maps it with the same `CASE` as your own, customer code can raise `table_not_found` or any other code the Go half maps, and the client cannot tell it from yours.
+Do: call every BAdI through one gateway that catches everything the implementation raises, including `cx_root`, and wraps it in a single code of its own (for example `badi_failed`, a 500). Put the original text in the log, not in the body. Ship the Go mapping for that code first, see [Two halves, two release moments](#two-halves-two-release-moments).
+
+**A customizing table changes behaviour, and nothing records who changed it.**
+Cause: a table a customer maintains in SM30 can change what the API serves (an allow-list, a limit), and a screen message at save time is not a record.
+Do: switch on "Log data changes" (SE13, `DD09L-PROTOKOLL`) on such tables, or write change documents. Logging writes only if the profile parameter `rec/client` covers the client (documented SAP behaviour, not measured here), so tell customers to check it in RZ11.
+
+What can be verified for one downstream product (abapGit XML in its ABAP repository, checked 2026-12-09): the allow-list table and the settings table both serialize `<PROTOKOLL>X</PROTOKOLL>`. Its test-fixture table does not. Not verified: `rec/client` on any system, and whether changes arrive in `DBTABLOG`.
 
 ### Two halves, two release moments
 
