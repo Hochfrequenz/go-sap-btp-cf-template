@@ -14,7 +14,7 @@ Fork it, fill in one `config.yml`, `cf push` and you get a production-grade Go b
 | **Typed handlers**   | Two demo endpoints (`GET /api/adt-discovery`, `POST /api/adt-checkrun`) with request validation, typed responses, and one-method-fake tests                                                                                 |
 | **Error envelope**   | `ginpingo.AbortError` + stable JSON error shape with request IDs                                                                                                                                                            |
 | **Compression**      | Responses gzip- or zstd-compressed per `Accept-Encoding` (zstd preferred when both are offered) via [`btpingo.CompressHandler`](https://github.com/hochfrequenz/btpingo/blob/v0.2.0/compress.go) at the `http.Server` level |
-| **CI / CD**          | GitHub Actions pipeline: lint, test, template-guards, `cf push` to Cloud Foundry                                                                                                                                            |
+| **CI / CD**          | GitHub Actions pipeline: lint, test, template + product guards, `cf push` to Cloud Foundry                                                                                                                                  |
 | **Fork tooling**     | `go run ./cmd/apply-config` rewrites module path, app name, CF coordinates, and destination names from `config.yml` — one command, whole tree                                                                               |
 
 ### Architecture at a glance
@@ -100,7 +100,7 @@ turn it off — but nothing about the backend requires it, and a fork is free to
 4. `cmd/apply-config/rewriters.go`: delete the `web/package.json` entry in `singleFileRewriters`
    and the then-unused `transformPackageJson` (golangci-lint's `unused` fails otherwise);
    delete `Test_transformPackageJson_RewritesTopLevelNameOnly` in `rewriters_test.go`.
-5. Skip §5a; leave `xs-security.json`'s `redirect-uris` as `[]` (a template-guards check requires
+5. Skip §5a; leave `xs-security.json`'s `redirect-uris` as `[]` (a product-guards check requires
    it).
 6. Already deployed with the approuter? Also remove it from the space: `cf delete <approuter-app> -r`
    (`-r` deletes its route), and clear the redirect URI that §5a registered in XSUAA by pushing the
@@ -173,6 +173,8 @@ The list below is what survives `apply-config` on a freshly-forked tree, with th
 | Demo routes              | `cmd/server/main.go`                | `rg '^\s*(adtdiscovery\|adtcheckrun)\.Register\(' cmd/server/main.go` | The two demo `Register` calls go live once `examples.destination_name` points at your destination; remove them if you don't want the routes. If you remove them, also remove the `GET /api/adt-discovery` and `POST /api/adt-checkrun` entries from the allow-list in `cmd/server/router_test.go` (or `Test_RouterAllowList` fails), and remove this row plus its matching `PATTERNS` entry in `template-guards.yml` (or the gate stays red with zero hits). |
 
 `.github/workflows/template-guards.yml` runs each documented `rg` pattern against the upstream tree on every PR - if a row's pattern stops matching anything on this repo, the gate fails. That surfaces bit-rot (item removed without doc update) before the list quietly goes stale; forks that strip an item legitimately can drop the row from the table or relax the gate.
+
+CI guards come in two files. `template-guards.yml` holds the fork-time checks: the `apply-config` smoke run, the module-path and `./cmd/server` gates, and this table. `product-guards.yml` holds the checks that protect the running service: `GOMEMLIMIT`, no WARN logging, no `*btpingo.Service` in handlers, no hand-rolled error bodies or `err.Error()` in responses, every `manifest.yml` variable present in `vars.example.yml` and `deploy.yml`, one golangci-lint version, empty `redirect-uris`, and `CLAUDE.md`. A fork that deletes `cmd/apply-config` once it is configured deletes only `template-guards.yml`; keep `product-guards.yml`.
 
 ## Adding your service: the 80% case
 
@@ -337,7 +339,7 @@ Two things to apply the same discipline to, that are easy to forget:
 Any request whose `Content-Length` announces more, or that streams more under chunked / lying-Content-Length, is rejected with a typed `413` envelope (`code: "request_too_large"`) before reaching the Gin binder.
 The cap protects the backend app's `memory:` quota in `manifest.yml` from a single oversized POST.
 
-Relatedly, the backend app's `GOMEMLIMIT` in `manifest.yml` is kept at roughly 80% of the backend's `memory:` quota so the Go runtime feels the container's memory pressure instead of relying solely on the kernel's OOM killer. **If your fork raises `memory:` for a data-heavy API, raise `GOMEMLIMIT` together with it**, at roughly the same ~80% ratio — `.github/workflows/template-guards.yml` fails the build if `GOMEMLIMIT` is missing, malformed, `off`, below 16MiB, or not below `memory:`.
+Relatedly, the backend app's `GOMEMLIMIT` in `manifest.yml` is kept at roughly 80% of the backend's `memory:` quota so the Go runtime feels the container's memory pressure instead of relying solely on the kernel's OOM killer. **If your fork raises `memory:` for a data-heavy API, raise `GOMEMLIMIT` together with it**, at roughly the same ~80% ratio — `.github/workflows/product-guards.yml` fails the build if `GOMEMLIMIT` is missing, malformed, `off`, below 16MiB, or not below `memory:`.
 
 For a route that legitimately needs more (large-file import, batch upload), install a per-route override before the handler:
 
@@ -381,7 +383,7 @@ The **underlying `err`** goes to `slog.ErrorContext` server-side with the status
 >
 > The wire format of both helpers is part of `btpingo`'s public API surface (see [`doc.go`](https://pkg.go.dev/github.com/hochfrequenz/btpingo)); changes are called out in `btpingo`'s generated release notes (`gh release create --generate-notes`), not a hand-written CHANGELOG. Forks pinning the old constant strings in alert rules need to update when they bump the dependency.
 
-One exception where it's safe (and useful) to pass `err.Error()` as the user message: `go-playground/validator` errors from `c.ShouldBindJSON`. Those messages describe struct-tag violations that the client caused and needs to fix.
+One exception where it's safe (and useful) to pass `err.Error()` as the user message: `go-playground/validator` errors from `c.ShouldBindJSON`. Those messages describe struct-tag violations that the client caused and needs to fix. End such a line with `// product-guards: validator-message`: `.github/workflows/product-guards.yml` fails CI on any other `.Error()` that reaches a response writer, on a hand-rolled `gin.H{"error": ...}`, `http.Error` or `c.AbortWithStatusJSON`, and on a huma error constructor given an error value besides its message (literal `&huma.ErrorDetail{...}` without `Value` is allowed).
 
 Canonical codes live in [`btpingo`'s `httperr.go`](https://github.com/hochfrequenz/btpingo/blob/v0.1.0/httperr.go) (`CodeInvalidRequest`, `CodeUnauthorized`, `CodeForbidden`, `CodeNotFound`, `CodeMethodNotAllowed`, `CodeRequestTooLarge`, `CodeUpstreamUnreachable`, `CodeInternal`); declare your own `ErrorCode` constants if you need more. Failure-classification helpers live in [`btpingo`'s `classifier.go`](https://github.com/hochfrequenz/btpingo/blob/v0.1.0/classifier.go) and [`non2xx_detail.go`](https://github.com/hochfrequenz/btpingo/blob/v0.1.0/non2xx_detail.go).
 
@@ -471,7 +473,7 @@ If you're coming from Java or ABAP, the rules are probably tighter than you're u
 3. **`WARN` doesn't exist in this repo.** If it's serious, handle it as an error. If it isn't, log `INFO`. "Something odd happened but I'm going to continue" is where warnings accumulate that nobody ever acts on - don't write those.
 4. **One access-log line per request.** Already wired in `cmd/server/main.go`'s `requestLog`; don't add "entering handler" / "leaving handler" lines on top. If a handler needs business-event context (e.g. `invoicesync` logs `user + company_code`), emit exactly one line per business event, not per middleware stage.
 
-Enforcement: `.github/workflows/template-guards.yml` greps the tree for `.Warn(` and fails CI on any hit. A new PR that reintroduces warnings is blocked at merge; the error message points back to this section.
+Enforcement: `.github/workflows/product-guards.yml` greps every `*.go` file for `.Warn(`, `.WarnContext(` and `LevelWarn` (and the `Warnf`/`Warning` spellings of other loggers) and fails CI on any hit. A new PR that reintroduces warnings is blocked at merge; the error message points back to this section.
 
 Local debugging: set `LOG_LEVEL=debug` before running the server to see `DEBUG`-level lines (e.g. client-disconnect details from `ginpingo.ProxyHandler`). `INFO` is the production default; `ERROR` is available for low-noise deployments.
 
@@ -799,7 +801,7 @@ The shipped `xs-security.json` has an empty `redirect-uris` array — we cannot 
 
 Skipping this yields "redirect URI mismatch" on the first OAuth login.
 
-> **Safety net.** Forgetting the `git restore` is caught by `.github/workflows/template-guards.yml` before merge: the gate fails CI if `xs-security.json` carries a non-empty `redirect-uris`. Without that gate, a single tainted commit would silently propagate a deploy-specific URL into every downstream fork's starting state.
+> **Safety net.** Forgetting the `git restore` is caught by `.github/workflows/product-guards.yml` before merge: the gate fails CI if `xs-security.json` carries a non-empty `redirect-uris`. Without that gate, a single tainted commit would silently propagate a deploy-specific URL into every downstream fork's starting state.
 
 </details>
 

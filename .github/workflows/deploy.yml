@@ -50,6 +50,8 @@ jobs:
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v9
         with:
+          # Dependabot bumps the action (@vN), never this input. golangci-lint.yml
+          # pins the same version; product-guards.yml fails if the two differ.
           version: v2.15.0
 
       - name: gofmt (diff-only, fails on drift)
