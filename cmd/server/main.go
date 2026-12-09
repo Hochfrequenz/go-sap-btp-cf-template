@@ -401,8 +401,10 @@ func buildRouter(authMW gin.HandlerFunc, requiredScope string, caller btpingo.On
 
 // apiGuard is the middleware chain of the /api group, in order: the JWT
 // middleware, then (only when requiredScope is set) ginpingo.RequireScope,
-// then callerContext, then requireJSONBody. The scope check sits DIRECTLY
-// after authentication, before anything that parses, copies or answers:
+// then callerContext, then requireJSONBody. The scope check sits right
+// after authentication, before requireJSONBody (a caller without the scope
+// must get 403, not a 415 that discloses the payload rule) and before every
+// route:
 // gin applies Use() only to routes registered after it, so a RequireScope
 // appended later in buildRouter would compile, pass handler tests and
 // enforce nothing. Test_buildRouter_ScopeGateCoversEveryAPIRoute pins the

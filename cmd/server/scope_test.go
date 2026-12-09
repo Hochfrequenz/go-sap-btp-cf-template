@@ -16,6 +16,8 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/hochfrequenz/btpingo"
+	"github.com/hochfrequenz/btpingo/btpingotest"
+	"github.com/hochfrequenz/btpingo/ginpingo"
 )
 
 // testScope is a qualified scope as XSUAA emits it, never the bare "User".
@@ -46,8 +48,10 @@ func scopeRouter(t *testing.T, authMW gin.HandlerFunc, requiredScope string) *gi
 // probes outside /api stay public. A route that escapes the gate, for
 // example one on a sibling group, fails here.
 //
-// Mutation-proved: moving RequireScope behind the huma registration, or
-// dropping it from apiGuard, fails this test.
+// Mutation-proved: moving RequireScope behind the huma registration, behind
+// requireJSONBody, or dropping it from apiGuard fails this test. (Its order
+// relative to callerContext is not observable from outside and is not
+// pinned; callerContext only copies claims.)
 func Test_buildRouter_ScopeGateCoversEveryAPIRoute(t *testing.T) {
 	r := scopeRouter(t, authWithScopes("go-btp-mwe!t4242.SomethingElse"), testScope)
 
@@ -71,6 +75,21 @@ func Test_buildRouter_ScopeGateCoversEveryAPIRoute(t *testing.T) {
 		then.AssertThat(t, json.Unmarshal(rec.Body.Bytes(), &env), is.Nil())
 		then.AssertThat(t, env.Error.Code, is.EqualTo(btpingo.CodeForbidden))
 		then.AssertThat(t, env.Error.Message, is.EqualTo(btpingo.MissingScopeMessage(testScope)))
+	}
+	// Same walk with a body the JSON-only rule would refuse: the scope gate
+	// must answer first (403), not requireJSONBody (415, which discloses the
+	// payload rule to a caller without the scope).
+	for _, ri := range r.Routes() {
+		if !strings.HasPrefix(ri.Path, "/api/") || ri.Method == http.MethodGet || ri.Method == http.MethodHead {
+			continue
+		}
+		req := httptest.NewRequest(ri.Method, routeParamValues(ri.Path), strings.NewReader("<x/>"))
+		req.Header.Set("Content-Type", "text/plain")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("%s %s with a text/plain body: got %d, want 403 before requireJSONBody", ri.Method, ri.Path, rec.Code)
+		}
 	}
 	if checked < 8 {
 		t.Fatalf("only %d /api routes checked; the route walk found too few to mean anything", checked)
@@ -166,4 +185,44 @@ func Test_xsSecurityJSON_GrantsTheUserScopeAsAuthority(t *testing.T) {
 		found = found || s.Name == "$XSAPPNAME.User"
 	}
 	then.AssertThat(t, found, is.True())
+}
+
+// End to end with the production auth middleware: ginpingo.JWT validating a
+// REAL signed token minted by the btpingotest XSUAA mock, in front of the
+// scope gate. The stand-in middleware in the tests above matches the claim
+// type JWT stores today; this one fails if a btpingo upgrade changes how
+// scopes travel from the token to RequireScope.
+func Test_buildRouter_ScopeGate_WithARealJWT(t *testing.T) {
+	const clientID = "sb-go-btp-mwe!t4242"
+	xsuaa, err := btpingotest.NewXSUAA(btpingotest.XSUAAConfig{
+		XSAppName:   "go-btp-mwe!t4242",
+		AppClientID: clientID,
+		Clients: []btpingotest.XSUAAClient{
+			{ClientID: clientID, Secret: "s", Scopes: []string{testScope, "go-btp-mwe!t4242.Admin"}},
+		},
+	})
+	then.AssertThat(t, err, is.Nil())
+	srv := httptest.NewServer(xsuaa)
+	t.Cleanup(srv.Close)
+	validator, err := btpingo.NewJWTValidator(t.Context(), xsuaa.Credentials(srv.URL))
+	then.AssertThat(t, err, is.Nil())
+	r := scopeRouter(t, ginpingo.JWT(validator), testScope)
+
+	get := func(token string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		return rec
+	}
+
+	with, err := xsuaa.MintToken(clientID, testScope)
+	then.AssertThat(t, err, is.Nil())
+	then.AssertThat(t, get(with).Code, is.EqualTo(http.StatusOK))
+
+	without, err := xsuaa.MintToken(clientID, "go-btp-mwe!t4242.Admin")
+	then.AssertThat(t, err, is.Nil())
+	rec := get(without)
+	then.AssertThat(t, rec.Code, is.EqualTo(http.StatusForbidden))
+	then.AssertThat(t, strings.Contains(rec.Body.String(), btpingo.MissingScopeMessage(testScope)), is.True())
 }

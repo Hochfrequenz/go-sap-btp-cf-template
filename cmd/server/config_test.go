@@ -96,7 +96,7 @@ func Test_LoadConfig_RequiredScopeIsOptionalAndOneToken(t *testing.T) {
 	then.AssertThat(t, err, is.Nil())
 	then.AssertThat(t, cfg.RequiredScope, is.EqualTo("app!t1.User"))
 
-	for _, bad := range []string{" app!t1.User", "app!t1.User\n", "app !t1.User", "a\tb"} {
+	for _, bad := range []string{" app!t1.User", "app!t1.User\n", "app !t1.User", "a\tb", "a\vb", "a\fb"} {
 		_, err = LoadConfig(env(map[string]string{"SAP_DESTINATION": "SYS1", "XSUAA_REQUIRED_SCOPE": bad}))
 		then.AssertThat(t, err, is.Not(is.Nil()))
 		then.AssertThat(t, strings.Contains(err.Error(), "XSUAA_REQUIRED_SCOPE"), is.True())

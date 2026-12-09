@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
 )
 
 // Config is the deployment-specific runtime configuration: the part of
@@ -68,7 +69,7 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	// Optional and off when empty. When set it must be one token: a stray
 	// space or newline pasted into a variable would otherwise make every
 	// request answer 403, with a message that looks right.
-	if sc := cfg.RequiredScope; sc != "" && (strings.TrimSpace(sc) != sc || strings.ContainsAny(sc, " \t\r\n")) {
+	if sc := cfg.RequiredScope; sc != "" && strings.IndexFunc(sc, unicode.IsSpace) >= 0 {
 		problems = append(problems, fmt.Sprintf("XSUAA_REQUIRED_SCOPE %q must be one qualified scope without whitespace, for example <xsappname>!t<tenant>.User (leave it unset to switch the scope check off)", sc))
 	}
 

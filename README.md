@@ -594,9 +594,9 @@ It is `btpingo.NewReadiness`, mounted on the root router for `GET` and `HEAD`, o
 
 Keep Cloud Foundry's health check off `/readyz` (the manifest leaves it on the default port check). A health check that depends on SAP turns a Cloud Connector outage into app restarts, and with a wrong password each restart costs failed logons.
 
-### Runtime configuration: `SAP_DESTINATION` and `SAP_CLIENT`
+### Runtime configuration: `SAP_DESTINATION`, `SAP_CLIENT` and `XSUAA_REQUIRED_SCOPE`
 
-Two environment variables decide which SAP system a deployment talks to. `cmd/server`'s `LoadConfig(getenv)` validates them at startup and reports every problem in one message (the app refuses to start, so a wrong value is a crash at `cf push`, not a wrong answer later).
+Three environment variables are the per-deployment configuration: the first two decide which SAP system a deployment talks to, the third whether it checks a scope. `cmd/server`'s `LoadConfig(getenv)` validates them at startup and reports every problem in one message (the app refuses to start, so a wrong value is a crash at `cf push`, not a wrong answer later).
 
 | Variable               | Required | Meaning                                                                                                                                                       |
 | ---------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -604,7 +604,7 @@ Two environment variables decide which SAP system a deployment talks to. `cmd/se
 | `SAP_CLIENT`           | no       | exactly three digits, quoted so `010` keeps its zero; sent as `sap-client` on every on-prem call. Empty or unset: nothing is sent                             |
 | `XSUAA_REQUIRED_SCOPE` | no       | the qualified XSUAA scope every `/api` route requires (`<xsappname>!t<tenant>.User`, no whitespace). Empty or unset: the scope check is **off** (the default) |
 
-Both are set per app: `manifest.yml` reads them from `((sap-destination))` and `((sap-client))`, and the values come from `vars.yml` (copy `vars.example.yml`) or, in CI, from the `env:` block of `.github/workflows/deploy.yml`. They are plain values, not secrets. `apply-config` does not write them: they are runtime configuration, not part of the fork's identity.
+All three are set per app: `manifest.yml` reads them from `((sap-destination))`, `((sap-client))` and `((xsuaa-required-scope))` (the last two may be empty; the destination and scope values may not contain whitespace, quotes, backslash or `$` when set through the deploy workflow, which writes them quoted into `vars.yml`), and the values come from `vars.yml` (copy `vars.example.yml`) or, in CI, from the `env:` block of `.github/workflows/deploy.yml`. They are plain values, not secrets. `apply-config` does not write them: they are runtime configuration, not part of the fork's identity.
 
 **When to set `SAP_CLIENT`.** Leave it empty when the destination's user lives in the client the SAP system uses by default; the behaviour is then exactly what it was before the variable existed. Set it when one system hosts several clients and the technical user does not live in the default one, or when the system has no default client. Without it the ICF node's own logon data or the system's `login/system_client` decides, which differs from system to system. A wrong client either answers 401 (the user does not exist there, indistinguishable from a wrong password) or 200 with data from the wrong client, which is why a deployment that depends on a specific client should set it and have the backend report the client it ran in.
 
