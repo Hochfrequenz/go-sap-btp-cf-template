@@ -55,6 +55,16 @@ const (
 	sapPath         = "/sap/bc/adt/discovery"
 )
 
+// codeUpstreamTimeout is this template's own code for an on-premise call
+// that ran into its deadline: SAP is slow, not down, and the client may
+// retry later or with a smaller request. btpingo has no built-in code for
+// it (README: declare your own ErrorCode constants).
+const codeUpstreamTimeout btpingo.ErrorCode = "upstream_timeout"
+
+// codeClientClosedRequest labels the 499 answer for a client that went
+// away. Nobody reads it; it exists so the access log shows 499, not 502.
+const codeClientClosedRequest btpingo.ErrorCode = "client_closed_request"
+
 // Response is the JSON shape the handler returns to the caller.
 // A flat workspace → collection map of the ATOM service document,
 // with every other ADT-specific thing (categories, templateLinks,
@@ -135,9 +145,26 @@ func Handler(svc btpingo.OnPremCaller) func(context.Context, *DiscoveryInput) (*
 			// (operator context); surface only the safe, classified
 			// detail (client contract). The kind also lands in slog so
 			// operators can grep / aggregate by it.
+			//
+			// A client that hung up is not an upstream failure: one INFO
+			// line, no ERROR, no 502. IsClientGone needs BOTH a Canceled
+			// error and the request's own cancelled context, so a Canceled
+			// from SAP with the caller still connected stays an error.
+			if btpingo.IsClientGone(ctx, err) {
+				slog.InfoContext(ctx, "client disconnected",
+					"request_id", btpingo.RequestIDFromContext(ctx), "err", err)
+				return nil, humapingo.Error(ctx, btpingo.StatusClientClosedRequest,
+					codeClientClosedRequest, "client closed request")
+			}
 			kind, detail := btpingo.ClassifyOnPremError(err)
 			slog.ErrorContext(ctx, "adt-discovery on-premise call failed",
 				"kind", kind, "err", err)
+			if kind == btpingo.OnPremFailureTimeout {
+				// SAP is slow, not down: 504 with its own code so a
+				// client can tell the two apart.
+				return nil, humapingo.Error(ctx, http.StatusGatewayTimeout,
+					codeUpstreamTimeout, detail)
+			}
 			if kind == btpingo.OnPremFailureLogonRejected {
 				// The logon breaker refused the call: SAP rejected the
 				// destination user's logon and nothing was sent. 503

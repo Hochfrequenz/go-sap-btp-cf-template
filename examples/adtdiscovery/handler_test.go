@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -472,4 +473,40 @@ func Test_Probe(t *testing.T) {
 		err := adtdiscovery.Probe(fake)(t.Context())
 		then.AssertThat(t, errors.Is(err, btpingo.ErrDestinationNotFound), is.True())
 	})
+}
+
+// Test_Handler_ClientGoneIsNot502 pins that a caller who hung up while
+// the handler waited for SAP gets the 499 access-log status and no
+// upstream-failure code, while a Canceled with a live caller stays a 502.
+func Test_Handler_ClientGoneIsNot502(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fake := &fakeCaller{err: fmt.Errorf("dial: %w", context.Canceled)}
+	r := newRouter(fake)
+
+	cancel() // the client is gone before the handler's SAP call fails
+	req := httptest.NewRequest(http.MethodGet, "/adt-discovery", nil).WithContext(ctx)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	then.AssertThat(t, w.Code, is.EqualTo(btpingo.StatusClientClosedRequest))
+
+	// Same error, caller still connected: an upstream failure.
+	live := httptest.NewRecorder()
+	r.ServeHTTP(live, httptest.NewRequest(http.MethodGet, "/adt-discovery", nil))
+	then.AssertThat(t, live.Code, is.EqualTo(http.StatusBadGateway))
+}
+
+// Test_Handler_TimeoutIs504 pins the SAP-is-slow answer: 504 with the
+// template-local code upstream_timeout, distinct from 502.
+func Test_Handler_TimeoutIs504(t *testing.T) {
+	fake := &fakeCaller{err: fmt.Errorf("call: %w", context.DeadlineExceeded)}
+	r := newRouter(fake)
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/adt-discovery", nil))
+
+	then.AssertThat(t, w.Code, is.EqualTo(http.StatusGatewayTimeout))
+	var env btpingo.ErrorEnvelope
+	then.AssertThat(t, json.Unmarshal(w.Body.Bytes(), &env), is.Nil())
+	then.AssertThat(t, string(env.Error.Code), is.EqualTo("upstream_timeout"))
 }
