@@ -75,7 +75,7 @@ func serveGone(t *testing.T, caller scriptedCaller, method, path, body string,
 	ctx context.Context) *httptest.ResponseRecorder {
 	t.Helper()
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	r := buildRouter(claimsMW, caller, caller, testDestination, stubReady{}, logger)
+	r := buildRouter(claimsMW, "", caller, caller, testDestination, stubReady{}, logger)
 	req := httptest.NewRequest(method, path, strings.NewReader(body)).WithContext(ctx)
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
@@ -185,7 +185,7 @@ func Test_ClientGone_BrokenPipeDuringHumaWrite(t *testing.T) {
 		}, nil
 	}}
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	r := buildRouter(claimsMW, caller, caller, testDestination, stubReady{}, logger)
+	r := buildRouter(claimsMW, "", caller, caller, testDestination, stubReady{}, logger)
 	writes := 0
 	w := brokenWriter{httptest.NewRecorder(), &writes}
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/adt-discovery", nil))

@@ -49,7 +49,7 @@ func Test_RequireJSONBody_Post(t *testing.T) {
 	}
 
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	r := buildRouter(claimsStubAuth, fakeRouteCaller{}, fakeRouteMutator{}, testDestination, stubReady{}, logger, testRoutes)
+	r := buildRouter(claimsStubAuth, "", fakeRouteCaller{}, fakeRouteMutator{}, testDestination, stubReady{}, logger, testRoutes)
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -80,7 +80,7 @@ func Test_RequireJSONBody_Post(t *testing.T) {
 // Test_RequireJSONBody_Methods (json_body_unit_test.go).
 func Test_RequireJSONBody_SafeMethodsUnaffected(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	r := buildRouter(claimsStubAuth, fakeRouteCaller{}, fakeRouteMutator{}, testDestination, stubReady{}, logger, testRoutes)
+	r := buildRouter(claimsStubAuth, "", fakeRouteCaller{}, fakeRouteMutator{}, testDestination, stubReady{}, logger, testRoutes)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/me", nil)
 	w := httptest.NewRecorder()

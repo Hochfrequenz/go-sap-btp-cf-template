@@ -84,7 +84,7 @@ func undocumentedAPIRoutes(t *testing.T, r *gin.Engine) []string {
 // the API.
 func Test_EveryAPIRouteIsInTheOpenAPIDocument(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	r := buildRouter(func(c *gin.Context) { c.Next() }, fakeRouteCaller{}, fakeRouteMutator{}, testDestination, stubReady{}, logger, testRoutes)
+	r := buildRouter(func(c *gin.Context) { c.Next() }, "", fakeRouteCaller{}, fakeRouteMutator{}, testDestination, stubReady{}, logger, testRoutes)
 
 	if missing := undocumentedAPIRoutes(t, r); len(missing) > 0 {
 		t.Errorf("routes on /api that are not in the OpenAPI document and not in ginOnlyAPIRoutes:\n  %s\n"+
@@ -114,7 +114,7 @@ func Test_UndocumentedAPIRoutes_SeesAGinOnlyRoute(t *testing.T) {
 	gone := func(_ huma.API, api *gin.RouterGroup) {
 		api.POST("/stream", func(c *gin.Context) { c.Status(http.StatusOK) })
 	}
-	r := buildRouter(func(c *gin.Context) { c.Next() }, fakeRouteCaller{}, fakeRouteMutator{}, testDestination, stubReady{}, logger, testRoutes, gone)
+	r := buildRouter(func(c *gin.Context) { c.Next() }, "", fakeRouteCaller{}, fakeRouteMutator{}, testDestination, stubReady{}, logger, testRoutes, gone)
 
 	missing := undocumentedAPIRoutes(t, r)
 	if len(missing) != 1 || missing[0] != "POST /api/stream" {

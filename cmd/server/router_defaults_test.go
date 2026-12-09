@@ -31,7 +31,7 @@ func newDefaultsRouter(t *testing.T, caller btpingo.OnPremCaller) (*gin.Engine, 
 	t.Helper()
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logs, nil))
-	return buildRouter(func(c *gin.Context) { c.Next() }, caller, fakeRouteMutator{}, testDestination, stubReady{}, logger, testRoutes), &logs
+	return buildRouter(func(c *gin.Context) { c.Next() }, "", caller, fakeRouteMutator{}, testDestination, stubReady{}, logger, testRoutes), &logs
 }
 
 func serve(r http.Handler, method, path string) *httptest.ResponseRecorder {
@@ -163,7 +163,7 @@ func Test_OpenAPIVersion_NoLiteralInSource(t *testing.T) {
 func Test_WrongVerbOnAPI_Is405BeforeAuth(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	rejectAuth := func(c *gin.Context) { c.AbortWithStatus(http.StatusUnauthorized) }
-	r := buildRouter(rejectAuth, erroringCaller{}, fakeRouteMutator{}, testDestination, stubReady{}, logger, testRoutes)
+	r := buildRouter(rejectAuth, "", erroringCaller{}, fakeRouteMutator{}, testDestination, stubReady{}, logger, testRoutes)
 
 	rec := serve(r, http.MethodPost, "/api/test-get")
 	if rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != "GET" {

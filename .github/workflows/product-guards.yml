@@ -371,9 +371,9 @@ jobs:
             # password:), whose value sits on the following lines, so for a
             # dotted var only the top-level key's presence is checked.
             key=${v%%.*}
-            if [ "$key" = "sap-client" ]; then
-              # The one optional variable: an empty quoted value ("") is
-              # the documented "no sap-client" setting, so only the key
+            if [ "$key" = "sap-client" ] || [ "$key" = "xsuaa-required-scope" ]; then
+              # The optional variables: an empty quoted value ("") is the
+              # documented "off" setting (no sap-client, no scope check), so only the key
               # has to be present (and not null, checked below).
               re="^[[:space:]]*${key}:[[:space:]]*(\"\"|''|[^[:space:]#~])"
             elif [ "$key" = "$v" ]; then

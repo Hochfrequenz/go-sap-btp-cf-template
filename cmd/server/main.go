@@ -81,7 +81,7 @@ func main() {
 	// failed logons. Probe results are cached (30 s) and shared.
 	ready := newReadiness(svc, cfg.Destination, breaker)
 
-	r := buildRouter(ginpingo.JWT(validator), svc, svc, cfg.Destination, ready, logger)
+	r := buildRouter(ginpingo.JWT(validator), cfg.RequiredScope, svc, svc, cfg.Destination, ready, logger)
 
 	port := os.Getenv("PORT")
 	if port == "" {
@@ -262,7 +262,7 @@ type routeRegistrar func(hapi huma.API, api *gin.RouterGroup)
 // ready is the /readyz handler (btpingo.NewReadiness in main). It is a
 // parameter rather than built here so router tests can pass a stub and
 // never probe anything.
-func buildRouter(authMW gin.HandlerFunc, caller btpingo.OnPremCaller, mutator btpingo.OnPremMutator, destination string, ready http.Handler, logger *slog.Logger, extra ...routeRegistrar) *gin.Engine {
+func buildRouter(authMW gin.HandlerFunc, requiredScope string, caller btpingo.OnPremCaller, mutator btpingo.OnPremMutator, destination string, ready http.Handler, logger *slog.Logger, extra ...routeRegistrar) *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
 	// The backend app is directly reachable on its .cfapps.* route, not
@@ -346,7 +346,7 @@ func buildRouter(authMW gin.HandlerFunc, caller btpingo.OnPremCaller, mutator bt
 	// callerContext sits right after authMW and copies the validated claims
 	// into the request context, where huma handlers read them with
 	// internal/caller. That is what lets every /api route be a huma route.
-	api.Use(authMW, callerContext(), requireJSONBody())
+	api.Use(apiGuard(authMW, requiredScope)...)
 
 	// Mount a huma.API on top of the same Gin group. huma generates a
 	// real OpenAPI 3.1 spec from the handler signatures and serves it +
@@ -397,6 +397,35 @@ func buildRouter(authMW gin.HandlerFunc, caller btpingo.OnPremCaller, mutator bt
 	}
 
 	return r
+}
+
+// apiGuard is the middleware chain of the /api group, in order: the JWT
+// middleware, then (only when requiredScope is set) ginpingo.RequireScope,
+// then callerContext, then requireJSONBody. The scope check sits right
+// after authentication, before requireJSONBody (a caller without the scope
+// must get 403, not a 415 that discloses the payload rule) and before every
+// route:
+// gin applies Use() only to routes registered after it, so a RequireScope
+// appended later in buildRouter would compile, pass handler tests and
+// enforce nothing. Test_buildRouter_ScopeGateCoversEveryAPIRoute pins the
+// placement.
+//
+// A sibling group, r.Group("/api", ...), inherits NONE of this: build its
+// chain from authChain (authentication plus the scope check) or apiGuard,
+// never from authMW alone, so the scope check cannot be dropped silently.
+func apiGuard(authMW gin.HandlerFunc, requiredScope string) []gin.HandlerFunc {
+	return append(authChain(authMW, requiredScope), callerContext(), requireJSONBody())
+}
+
+// authChain is authentication, then (only when requiredScope is set) the
+// scope check. A route that takes a non-JSON body on a sibling group uses
+// it instead of apiGuard, which ends in requireJSONBody.
+func authChain(authMW gin.HandlerFunc, requiredScope string) []gin.HandlerFunc {
+	chain := []gin.HandlerFunc{authMW}
+	if requiredScope != "" {
+		chain = append(chain, ginpingo.RequireScope(requiredScope))
+	}
+	return chain
 }
 
 // meOutput is the body of GET /api/me.

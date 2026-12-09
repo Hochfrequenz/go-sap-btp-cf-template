@@ -112,7 +112,7 @@ func Test_newHTTPServer_CompressesLargeResponses(t *testing.T) {
 // happened silently.
 func Test_newHTTPServer_PinnedTimeouts(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	r := buildRouter(func(c *gin.Context) { c.Next() }, fakeRouteCaller{}, fakeRouteMutator{}, testDestination, stubReady{}, logger)
+	r := buildRouter(func(c *gin.Context) { c.Next() }, "", fakeRouteCaller{}, fakeRouteMutator{}, testDestination, stubReady{}, logger)
 	srv := newHTTPServer("8080", r)
 
 	cases := []struct {
@@ -344,7 +344,7 @@ func Test_newHTTPServer_GinStreamAndHijack_Work(t *testing.T) {
 // it must arrive uncompressed and non-empty.
 func Test_newHTTPServer_UnknownRoute_404Body(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	r := buildRouter(func(c *gin.Context) { c.Next() }, fakeRouteCaller{}, fakeRouteMutator{}, testDestination, stubReady{}, logger)
+	r := buildRouter(func(c *gin.Context) { c.Next() }, "", fakeRouteCaller{}, fakeRouteMutator{}, testDestination, stubReady{}, logger)
 	ts := startTestServer(t, newHTTPServer("0", r))
 	client := noAutoDecompressHTTPClient(ts)
 
