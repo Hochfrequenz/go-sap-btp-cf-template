@@ -41,6 +41,12 @@ type Request struct {
 	Reference   string    `json:"reference"    binding:"max=16"`
 }
 
+// codeUpstreamTimeout is this template's own code for an on-premise call
+// that ran into its deadline: SAP is slow, not down. btpingo has no
+// built-in code for it (README: declare your own ErrorCode constants).
+// Declared per example on purpose: examples are deletable and self-contained.
+const codeUpstreamTimeout btpingo.ErrorCode = "upstream_timeout"
+
 // Register attaches the /invoice-sync endpoint to the JWT-guarded `api`
 // group. Call this from cmd/server/main.go's buildRouter alongside the
 // other route registrations.
@@ -103,6 +109,13 @@ func Handler(svc btpingo.OnPremCaller) gin.HandlerFunc {
 				// the destination, not a client retry.
 				ginpingo.AbortError(c, http.StatusServiceUnavailable, btpingo.CodeSAPLogonRejected,
 					detail, err)
+				return
+			}
+			// A client that hung up is handled inside AbortError
+			// (btpingo.IsClientGone): one INFO line, status 499, no body.
+			if kind, detail := btpingo.ClassifyOnPremError(err); kind == btpingo.OnPremFailureTimeout {
+				// SAP is slow, not down: 504 with its own code.
+				ginpingo.AbortError(c, http.StatusGatewayTimeout, codeUpstreamTimeout, detail, err)
 				return
 			}
 			// Upstream (SAP / Cloud Connector) failures are logged with
