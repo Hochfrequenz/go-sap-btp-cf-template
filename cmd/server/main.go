@@ -244,6 +244,23 @@ func buildRouter(authMW gin.HandlerFunc, caller btpingo.OnPremCaller, mutator bt
 	// X-Forwarded-For would let a direct caller forge c.ClientIP(). nil
 	// trusts nobody; the logged IP is always the real TCP peer.
 	_ = r.SetTrustedProxies(nil)
+	// gin's defaults suit a browser app, not a JSON API:
+	//
+	//   - HandleMethodNotAllowed: without it a wrong verb on an existing
+	//     path answers like an unknown path (404). With it, gin answers
+	//     405 with an Allow header, through NoMethod below. NoMethod is
+	//     engine-wide, so a wrong verb on /api/... answers 405 before
+	//     authentication runs; that reveals only which verbs a path has.
+	//   - RedirectTrailingSlash / RedirectFixedPath (the latter already
+	//     off in gin.New(), set so it stays off): gin answers these
+	//     redirects during route matching, before any middleware, so the
+	//     redirect has no request_id, no Cache-Control and no access-log
+	//     line, and its Location is rebuilt from the decoded path (a
+	//     percent-encoded parameter can land on another resource). Off:
+	//     "/api/adt-discovery/" is a JSON 404 like any other unknown path.
+	r.HandleMethodNotAllowed = true
+	r.RedirectTrailingSlash = false
+	r.RedirectFixedPath = false
 	// Middleware order matters. Outermost is recoverPanic — its deferred
 	// recover() must wrap every other handler so a panic anywhere in the
 	// chain lands in the typed btpingo.ErrorEnvelope path. RequestID next so
@@ -262,10 +279,25 @@ func buildRouter(authMW gin.HandlerFunc, caller btpingo.OnPremCaller, mutator bt
 		requestLog(logger),
 	)
 
-	r.GET("/healthz", func(c *gin.Context) {
-		c.String(http.StatusOK, "ok")
+	// 404 and 405 carry the error envelope with request_id, like every
+	// other error, instead of gin's text/plain "404 page not found".
+	// Both run the global middleware above, so they get a request ID, the
+	// security headers and an access-log line.
+	r.NoRoute(func(c *gin.Context) {
+		ginpingo.AbortError(c, http.StatusNotFound, btpingo.CodeNotFound, "no such route", nil)
 	})
+	r.NoMethod(func(c *gin.Context) {
+		ginpingo.AbortError(c, http.StatusMethodNotAllowed, btpingo.CodeMethodNotAllowed,
+			"method not allowed on this route; see the Allow header", nil)
+	})
+
+	// HEAD next to GET on every probe: uptime monitors often send HEAD,
+	// and RFC 9110 expects a server to answer it wherever it answers GET.
+	healthz := func(c *gin.Context) { c.String(http.StatusOK, "ok") }
+	r.GET("/healthz", healthz)
+	r.HEAD("/healthz", healthz)
 	r.GET("/version", versionHandler())
+	r.HEAD("/version", versionHandler())
 	// /readyz checks the on-prem chain (Destination service, Cloud
 	// Connector, SAP logon); /healthz checks only that the process
 	// serves. Keep CF's health check on /healthz: one that depends on
@@ -337,7 +369,20 @@ func buildRouter(authMW gin.HandlerFunc, caller btpingo.OnPremCaller, mutator bt
 }
 
 func openAPIConfig() huma.Config {
-	cfg := huma.DefaultConfig("go-btp-mwe", "0.1")
+	// The title is rewritten by apply-config from app.title / app.name.
+	// The version is never a literal: it is the release tag injected via
+	// -ldflags (the same value /version reports), so the published
+	// document cannot go stale. A test fails if a literal comes back.
+	cfg := huma.DefaultConfig("go-btp-mwe", openAPIVersion())
+	// huma.DefaultConfig's CreateHooks add a SchemaLinkTransformer that
+	// writes a "$schema" URL into every struct response body (error
+	// bodies included) and a Link header. The URL is built from the
+	// request's Host, or from X-Forwarded-Host / Forwarded when present,
+	// so bodies differ per hostname and are partly caller-controlled.
+	// The schemas stay published at /api/schemas/*. Side effect: the same
+	// hook declared an optional "$schema" property on request bodies, so
+	// a huma request body carrying "$schema" now gets a 422.
+	cfg.CreateHooks = nil
 	// huma.NewWithGroup mounts operations at their path relative to the
 	// "api" group ("/adt-discovery", not "/api/adt-discovery"), and
 	// without an explicit server the spec has no `servers` entry to say
@@ -350,6 +395,13 @@ func openAPIConfig() huma.Config {
 	}
 	cfg.Security = []map[string][]string{{"bearerAuth": {}}}
 	return cfg
+}
+
+// openAPIVersion is info.version of the OpenAPI document: the build's
+// version (the release tag, injected via -ldflags into version) without
+// the leading "v", or "dev" in a local build.
+func openAPIVersion() string {
+	return strings.TrimPrefix(version, "v")
 }
 
 // buildUserAgent derives a traceable User-Agent from the compiled binary's

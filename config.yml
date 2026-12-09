@@ -30,11 +30,10 @@ app:
   # import. Host/org/repo style, e.g. github.com/yourorg/your-repo.
   module: github.com/hochfrequenz/go-sap-btp-cf-template
 
-  # Title and version shown in the generated OpenAPI document (/api/docs).
-  # Leave title empty to use app.name. Always quote version: YAML reads
-  # 1.10 as 1.1.
+  # Title shown in the generated OpenAPI document (/api/docs). Leave it
+  # empty to use app.name. There is no version here: the document's
+  # info.version is the release tag the build injects via -ldflags.
   title: ""
-  version: "0.1"
 
 # CF service instance names the backend binds to. Leave any field blank
 # to derive it as `<app.name>-xsuaa` / `-dest` / `-cc`.

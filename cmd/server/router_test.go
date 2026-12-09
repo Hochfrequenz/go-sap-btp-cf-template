@@ -72,6 +72,8 @@ func Test_RouterAllowList(t *testing.T) {
 	want := map[string]bool{
 		"GET /healthz":           true,
 		"GET /version":           true,
+		"HEAD /healthz":          true,
+		"HEAD /version":          true,
 		"GET /readyz":            true,
 		"HEAD /readyz":           true,
 		"GET /api/me":            true,

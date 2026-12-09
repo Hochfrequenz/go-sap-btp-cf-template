@@ -140,8 +140,8 @@ library-intent surface is documented at [pkg.go.dev/github.com/hochfrequenz/btpi
 
 ## Using this repo as a template
 
-All per-deployment string values (app name, Go module path, CF subaccount coordinates, service instance names, **OpenAPI title/version**, **example-handler destination name**) live in a single [`config.yml`](config.yml) at the repo root.
-`cmd/apply-config` is a small Go tool that reads that file, type-checks every field, and rewrites the rest of the tree from it - `go.mod`, every Go import, `manifest.yml`, `xs-security.json`, `vars.example.yml`, `web/package.json`, `.github/workflows/deploy.yml`, the `DEFAULT_APP` literal in `scripts/smoke-btp.py`, the `huma.DefaultConfig(...)` title/version call in `cmd/server/main.go`, and the destination-name literal across `examples/**/*.go`.
+All per-deployment string values (app name, Go module path, CF subaccount coordinates, service instance names, **OpenAPI title**, **example-handler destination name**) live in a single [`config.yml`](config.yml) at the repo root.
+`cmd/apply-config` is a small Go tool that reads that file, type-checks every field, and rewrites the rest of the tree from it - `go.mod`, every Go import, `manifest.yml`, `xs-security.json`, `vars.example.yml`, `web/package.json`, `.github/workflows/deploy.yml`, the `DEFAULT_APP` literal in `scripts/smoke-btp.py`, the `huma.DefaultConfig(...)` title in `cmd/server/main.go`, and the destination-name literal across `examples/**/*.go`.
 
 > **Using AI assistance to navigate this template?** Start with [`CLAUDE.md`](CLAUDE.md) at the repo root - rules + pointers an AI assistant reads on every prompt to stay on-rails (handler placement, forbidden patterns, where things live). The README stays the human-facing reference; `CLAUDE.md` is its AI-facing companion.
 
@@ -301,6 +301,8 @@ Unit-test the handler with a one-method fake of `btpingo.OnPremCaller` / `btping
 
 ### Validate and sanitise at the Gin layer, not in SAP
 
+This section shows gin's `binding:` tags. huma handlers use different tags; see [the table below](#gin-and-huma-validate-with-different-tags) before you copy a tag.
+
 Sanitising a bad payload in ABAP is painful - data-type shaping is verbose, exception handling is heavy, and you cannot easily test an error path without a full transport-request round-trip.
 The same sanitising in Go is a struct tag and one line. Put the discipline as far to the left as possible.
 
@@ -323,6 +325,21 @@ type Request struct {
 
 Gin's binding uses [`go-playground/validator`](https://github.com/go-playground/validator); the tag vocabulary covers required / length / regex / enum / cross-field rules (`required_with`, `gtfield`, etc.).
 For shape-checks beyond the tag language, add a `Validate()` method on the request type and call it right after `ShouldBindJSON`.
+
+#### gin and huma validate with different tags
+
+**The above is the gin path only.** The two frameworks validate with different tags, and they are not interchangeable:
+
+| Router   | Tags                                                                                                                         | Answers |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------- | ------- |
+| **gin**  | `binding:"required,len=3,oneof=EUR USD GBP"` (go-playground/validator, via `c.ShouldBindJSON`)                               | 400     |
+| **huma** | `required:"true"`, `enum:"EUR,USD,GBP"`, `pattern:"^[A-Z]{3}$"`, `minLength`, `maxLength`, `minimum`, `maximum`, `format`, … | 422     |
+
+huma never calls go-playground/validator, so a `binding:` or `validate:` tag on a huma input struct is silently inert. Prefer a huma tag over a hand-written check in the handler: the tag lands in the published OpenAPI document, so the rule a generated client sees and the rule the server enforces cannot drift apart.
+
+**An OpenAPI `pattern` is an ECMA-262 regular expression**, while huma checks it on the server with Go's `regexp`. Anchor with `^…$`, never `\A…\z`: Go accepts `\A` and `\z`, so every Go test passes, but in a generated JavaScript client they are the letters `A` and `z` (the pattern is unanchored there), and Python's `jsonschema` refuses to load the schema. Stay within the syntax both dialects share.
+
+**Test the rule, not the tag.** Assert that a near-miss input (one character too long, a lowercase letter, a trailing newline) is rejected with 400/422 **and** that the fake `OnPremCaller` received no call. A test that compares the tag string passes for an inert `binding:` tag on a huma struct.
 
 > [!TIP]
 > **Do not fool around with raw byte slices.**
@@ -357,6 +374,30 @@ To genuinely lift the cap on one route, structure that route under its own route
 #### JSON-only writes
 
 `cmd/server/main.go`'s `requireJSONBody` middleware sits on the `api` group, after `authMW`. A `POST`, and any `PUT`/`PATCH`/`DELETE` that carries a body, is rejected with a typed `415` (`code: "invalid_request"`) unless its media type is `application/json` or `application/*+json`; parameters such as `charset` are ignored, and a missing `Content-Type` is rejected. `GET`/`HEAD`/`OPTIONS` and bodyless `PUT`/`PATCH`/`DELETE` pass through. A route that must accept another format (for example a fork's `ginpingo.ProxyHandler` forwarding XML) goes on a sibling group without the middleware: `raw := r.Group("/api", authMW)`. On the approuter side (see ["Do you need the approuter?"](#do-you-need-the-approuter)), `web/xs-app.json`'s `^/api/(.*)$` route leaves CSRF protection at its default (on): a browser session writing through the approuter first fetches a token with `GET /api/me` and `X-CSRF-Token: Fetch`, then sends it as `X-CSRF-Token`. Requests carrying `x-approuter-authorization`, and callers of the backend's own route, are not subject to that check.
+
+#### Router defaults: JSON 404/405, no redirects, HEAD on probes
+
+`buildRouter` sets four gin router options explicitly, because gin's behaviour suits a browser app, not a JSON API:
+
+- **`HandleMethodNotAllowed = true`**: a wrong verb on an existing path answers **405** with an `Allow` header, not a 404. `NoMethod` is engine-wide, so a wrong verb on `/api/...` answers 405 before authentication; that reveals only which verbs a path has.
+- **`NoRoute` / `NoMethod` go through `ginpingo.AbortError`**: 404 `not_found` and 405 `method_not_allowed` carry the error envelope with `request_id`, the security headers and an access-log line, instead of gin's `text/plain` "404 page not found".
+- **`RedirectTrailingSlash = false`, `RedirectFixedPath = false`** (the second is already off in `gin.New()`; it is set so it stays off): gin answers those redirects during route matching, before any middleware, so they carry no `request_id`, no `Cache-Control` and no access-log line, and the `Location` is rebuilt from the _decoded_ path (a percent-encoded parameter can land on another resource). `GET /api/adt-discovery/` is a JSON 404 now. For a fork that already has clients, this changes the status for an existing input; say so in the release notes.
+- **`HEAD`** next to `GET` on `/healthz`, `/version` and `/readyz`: uptime monitors often send `HEAD`, and RFC 9110 expects it wherever `GET` works.
+
+#### Path parameters that contain `/` (SAP namespaces)
+
+gin matches routes on the decoded `URL.Path`, so a parameter such as a namespaced SAP name (`/NS/TABLE`, sent as `%2FNS%2FTABLE`) splits into segments and answers 404.
+The template ships no such route. If your fork needs one, the recipe is:
+
+1. `r.UseRawPath = true` and `r.UnescapePathValues = false`, so gin matches on the escaped path and hands parameters over still escaped.
+2. **One** decode, in one engine-level middleware (or one helper every handler calls). Decoding twice re-admits double-encoded input (`%252F` → `%2F` → `/`).
+3. Refuse every escape except the one you need (here `%2F`, upper or lower case) with a 400 or 404. Otherwise one value gets several spellings: `KNA%31` and `%4BNA1` both decode to `KNA1`; a downstream service's router test caught both arriving at its fake SAP as `KNA1`. One value, one spelling.
+4. Test it on the router, asserting on what reaches the fake `OnPremCaller`, not on the handler alone.
+
+#### A `:` inside a path segment is a gin wildcard
+
+humagin rewrites huma's `{param}` to gin's `:param` by text. A Google-AIP-style path such as `/tables/{table}/rows:query` becomes the literal `rows` plus a parameter named `query`, so `…/rowsZZZ` routes to that operation as well. Comparing the OpenAPI paths with gin's route table cannot detect this, because both went through the same rewrite.
+Avoid `:verb` paths (`/tables/{table}/query-rows` works). If you must have one, add a check that rejects every near-miss of the literal **before** any path decoding (otherwise `%3Aquery` becomes an alias), and note that two siblings with the same prefix (`rows:query` and `rows:count`) collide in gin at startup. gin v1.12 also accepts an escaped colon (`\:`) in a route; whether that works through humagin without putting the backslash into the published path has not been tested.
 
 ---
 
@@ -431,6 +472,9 @@ The split exists because putting `user_name` into the access log looks convenien
 ---
 
 ### Calling SAP with a POST / CSRF
+
+> [!IMPORTANT]
+> **A read is a read whatever verb carries it.** A `POST` used only because the input does not fit in a URL (a filter tree, a long key list) goes through `CallOnPremise` and `btpingo.OnPremCaller`, not `CallOnPremiseMutating`. `CallOnPremiseMutating` always fetches a CSRF token first, from `WithCSRFFetchPath` (default `/sap/bc/adt/discovery`). If that path issues no token, for example your own ICF node with CSRF protection off, the call fails before your request is sent and surfaces as a 502 "on-premise transport error", which looks like a network problem. `OnPremMutator` is for calls that change SAP state, and it needs a fetch path that issues a token.
 
 SAP ICF nodes enforce an [X-CSRF-Token handshake](https://help.sap.com/docs/btp/sap-business-technology-platform/cross-site-request-forgery-protection-3ae1ed51.html) on every write (POST / PUT / DELETE / PATCH): you fetch a token with a GET first, attach it plus the session cookies SAP sets alongside it on the mutating call, and re-fetch once on `403 X-CSRF-Token: Required`.
 Getting that dance wrong will lead to a HTTP 403 response from you SAP.
@@ -580,7 +624,9 @@ These sit under `/api`, so the JWT middleware applies — the spec describes a J
 Moving the huma mount to the engine root in `cmd/server/main.go`'s `buildRouter` makes **every huma operation public**, not only the docs: `adtdiscovery` and anything else registered on `hapi` would leave the `api` group's JWT middleware, SAP-backed calls included. Do it only if all huma operations are meant to be public. If you do, also drop `cfg.Security` and `cfg.Servers` from `openAPIConfig()`: `bearerAuth` would claim a JWT nothing enforces any more, and the `/api` server entry would point generated clients, "Try it" and the docs page's own spec URL (huma prefixes it with the server path) at `/api/...`, which no longer exists.
 
 The spec's `components.securitySchemes` declares a global `bearerAuth` scheme (`type: http`, `scheme: bearer`, `bearerFormat: JWT`), set in `openAPIConfig()` (`cmd/server/main.go`) — it documents the JWT the `api` group's middleware already enforces, so a generated client knows to send `Authorization: Bearer <token>` and the Stoplight Elements page offers a place to paste one.
-The title and version shown at `/api/docs` and in the spec come from `app.title` / `app.version` in `config.yml` (title falls back to `app.name` when left blank), rewritten into `cmd/server/main.go`'s `huma.DefaultConfig(...)` call by `apply-config` — see [Using this repo as a template](#using-this-repo-as-a-template).
+The title shown at `/api/docs` and in the spec comes from `app.title` in `config.yml` (falls back to `app.name` when left blank), rewritten into `cmd/server/main.go`'s `huma.DefaultConfig(...)` call by `apply-config` — see [Using this repo as a template](#using-this-repo-as-a-template).
+The version (`info.version`) is not configured anywhere: it is `openAPIVersion()`, the release tag the build injects via `-ldflags` (the value `/version` reports) without the leading `v`; `make build` injects `git describe` output, and a build without `-ldflags` (`go run`, `go test`) reports `dev`. A literal that humans are asked to bump goes stale; a test (`Test_OpenAPIVersion_NoLiteralInSource`) fails if one comes back.
+`openAPIConfig()` also clears huma's default `CreateHooks`: they add a `$schema` URL to every response body and a `Link` header, both built from the request's `Host` or `X-Forwarded-Host`, so bodies would differ per hostname and be partly caller-controlled. The schemas stay published under `/api/schemas/*`. Side effect: the same hook also declared an optional `$schema` property on every huma **request** body schema; without it, and with huma's `additionalProperties: false`, a request body that carries `$schema` (for example an object a client fetched and sends back) is rejected with 422.
 
 A huma-style handler looks like this.
 `examples/adtdiscovery/handler.go` is the canonical example in this repo:
@@ -606,8 +652,9 @@ func Handler(svc btpingo.OnPremCaller) func(context.Context, *DiscoveryInput) (*
 }
 ```
 
-The OpenAPI operation, request/response schemas, and validation rules are derived from the function signature and the embedded structs' JSON tags.
-Add a field with `validate:"required,oneof=EUR USD GBP"` and the spec carries that constraint automatically.
+The OpenAPI operation, request/response schemas, and validation rules are derived from the function signature and the embedded structs' tags.
+Add a field with `required:"true" enum:"EUR,USD,GBP"` and the spec carries that constraint, and huma enforces it, answering **422** before your handler runs.
+huma validates with **its own JSON Schema tags** (`required`, `enum`, `pattern`, `minLength`, `maxLength`, `minimum`, `maximum`, `format`, `minItems`, `uniqueItems`, …), never with go-playground/validator: a `binding:` or `validate:` tag on a huma input struct compiles, reads well and **checks nothing**. See [Validate and sanitise](#validate-and-sanitise-at-the-gin-layer-not-in-sap) for both frameworks.
 
 **Two handler styles ship in this repo today.** `adtdiscovery` is huma-style (above).
 `adtcheckrun` and `invoicesync` stay gin-style (`func(c *gin.Context)`) - they read `jwtClaims` from the gin context map for their audit log, and surfacing that to a `context.Context`-only huma handler needs a small adapter tracked as follow-up.
@@ -620,7 +667,7 @@ Both can coexist on the same router group; pick one per handler — never mix th
 | Mutating without claim access                                                                                       | **gin** (default) | Consistent with the two existing mutating examples; gin and huma routes answer errors with the same envelope, so this is a matter of style. |
 | Tied — could go either way                                                                                          | **gin**           | Matches more existing examples (2 of 3); easier for fork-authors to consistency-check against the canonical patterns.                       |
 
-> **Error envelope.** huma routes and gin routes answer errors in one shape, `btpingo.ErrorEnvelope` (`{"error":{"code":"upstream_unreachable","message":"…","request_id":"…"}}`), because `buildRouter` calls `humapingo.Install()` before the first `huma.Register`. Install is process-global and must run before registration: huma derives the error schema it publishes in the OpenAPI document at that point. huma handlers return `humapingo.Error(ctx, status, code, message)`; see [Return errors with a stable envelope](#return-errors-with-a-stable-envelope). huma's `huma.DefaultConfig` still adds a `$schema` key to response bodies, error bodies included.
+> **Error envelope.** huma routes and gin routes answer errors in one shape, `btpingo.ErrorEnvelope` (`{"error":{"code":"upstream_unreachable","message":"…","request_id":"…"}}`), because `buildRouter` calls `humapingo.Install()` before the first `huma.Register`. Install is process-global and must run before registration: huma derives the error schema it publishes in the OpenAPI document at that point. huma handlers return `humapingo.Error(ctx, status, code, message)`; see [Return errors with a stable envelope](#return-errors-with-a-stable-envelope). Response bodies carry no `$schema` key (see `CreateHooks` above).
 
 ### Test your handler without touching SAP
 
@@ -689,7 +736,7 @@ func Test_Handler_MarshalsRequestIntoABAPShape(t *testing.T) {
 The full test file shows three cases worth copying into your own handler tests:
 
 1. **Happy path** — valid payload, fake returns 200, handler translates to the expected typed ABAP shape and forwards.
-2. **Validation fails before SAP** — an invalid payload must 400 **without ever calling `CallOnPremise`** (the test asserts the fake was not invoked).
+2. **Validation fails before SAP** — an invalid payload must 400 (gin) or 422 (huma) **without ever calling `CallOnPremise`** (the test asserts the fake was not invoked). Use near-misses of the rule, not only empty input, and never assert on the tag string itself.
 3. **On-prem error surfaces as 502** — when the fake returns an error, the handler responds 502, not 500.
 
 One-method fakes are for handler unit tests. When you want the real `Service` behaviour (CSRF, 401 retry, size limit, redirect policy) without SAP, wrap a fake SAP `http.Handler` in `btpingotest.HandlerCaller` (example: `Test_Handler_ViaHandlerCaller` in [`examples/adtdiscovery/handler_test.go`](examples/adtdiscovery/handler_test.go)); `btpingotest.NewXSUAA` adds a mock XSUAA for router-level tests.

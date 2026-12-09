@@ -117,12 +117,12 @@ func Run(root string, cfg *Config, dryRun bool) (*Result, error) {
 	// The walkers below (planGoImports, planExamplesDestination) read
 	// every *.go file straight off disk, independently of the phase-1
 	// rewrites above. cmd/server/main.go is now touched by both a
-	// singleFileRewriters entry (transformServerMainGo, OpenAPI title/
-	// version) and planGoImports (import-path rewrite) — without
+	// singleFileRewriters entry (transformServerMainGo, OpenAPI title)
+	// and planGoImports (import-path rewrite) — without
 	// threading the already-planned content through, planGoImports
 	// would plan its "After" from the *pre-rewrite* file, and Phase 2
 	// (which writes plan entries in order) would then silently discard
-	// the title/version change when it writes planGoImports' entry
+	// the title change when it writes planGoImports' entry
 	// afterwards. overrides carries every phase-1 "After" forward so
 	// later walkers build on top of it instead of reverting it.
 	overrides := make(map[string][]byte, len(plan))
@@ -200,17 +200,20 @@ func transformGoMod(old []byte, cfg *Config) ([]byte, error) {
 }
 
 func transformServerMainGo(old []byte, cfg *Config) ([]byte, error) {
-	re := regexp.MustCompile(`huma\.DefaultConfig\("(?:\\.|[^"\\])*",\s*"(?:\\.|[^"\\])*"\)`)
+	// Only the title is rewritten. The version argument must be
+	// openAPIVersion() (the -ldflags release tag); a literal there is
+	// rejected rather than silently kept, so it cannot go stale again.
+	re := regexp.MustCompile(`huma\.DefaultConfig\("(?:\\.|[^"\\])*",\s*openAPIVersion\(\)\)`)
 	if !re.Match(old) {
-		return nil, errors.New("cmd/server/main.go: no huma.DefaultConfig call")
+		return nil, errors.New(`cmd/server/main.go: no huma.DefaultConfig("<title>", openAPIVersion()) call`)
 	}
-	// ReplaceAllLiteral, not ReplaceAll: cfg.App.Title / cfg.App.Version
-	// are operator-supplied data, not a replacement template. ReplaceAll
+	// ReplaceAllLiteral, not ReplaceAll: cfg.App.Title
+	// is operator-supplied data, not a replacement template. ReplaceAll
 	// interprets `$1`, `$name` etc. in the replacement as backreferences;
 	// a title like "Cost ${x} $1 API" would silently corrupt into
 	// whatever ${x}/$1 expand to (empty string, for a non-existent
 	// group). ReplaceAllLiteral treats the replacement bytes as-is.
-	replacement := []byte(fmt.Sprintf(`huma.DefaultConfig(%q, %q)`, cfg.App.Title, cfg.App.Version))
+	replacement := []byte(fmt.Sprintf(`huma.DefaultConfig(%q, openAPIVersion())`, cfg.App.Title))
 	return re.ReplaceAllLiteral(old, replacement), nil
 }
 

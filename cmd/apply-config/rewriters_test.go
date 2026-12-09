@@ -17,10 +17,9 @@ import (
 func testConfig() *Config {
 	cfg := &Config{
 		App: AppConfig{
-			Name:    "acme-app",
-			Module:  "github.com/acme/cool-service",
-			Title:   "ACME Service",
-			Version: "2.3",
+			Name:   "acme-app",
+			Module: "github.com/acme/cool-service",
+			Title:  "ACME Service",
 		},
 		Services: ServicesConfig{
 			XSUAA:        "acme-xsuaa",
@@ -38,14 +37,23 @@ func testConfig() *Config {
 }
 
 func Test_transformServerMainGo_ReplacesOpenAPIMetadata(t *testing.T) {
-	in := []byte(`cfg := huma.DefaultConfig("Go SAP BTP CF Template", "0.1")`)
+	in := []byte(`cfg := huma.DefaultConfig("Go SAP BTP CF Template", openAPIVersion())`)
 	out, err := transformServerMainGo(in, testConfig())
 	then.AssertThat(t, err, is.Nil())
-	then.AssertThat(t, string(out), is.EqualTo(`cfg := huma.DefaultConfig("ACME Service", "2.3")`))
+	then.AssertThat(t, string(out), is.EqualTo(`cfg := huma.DefaultConfig("ACME Service", openAPIVersion())`))
+}
+
+// Test_transformServerMainGo_RejectsVersionLiteral pins that a version
+// literal in the call fails apply-config instead of surviving it: the
+// version comes from -ldflags, and a literal goes stale.
+func Test_transformServerMainGo_RejectsVersionLiteral(t *testing.T) {
+	in := []byte(`cfg := huma.DefaultConfig("Go SAP BTP CF Template", "0.1")`)
+	_, err := transformServerMainGo(in, testConfig())
+	then.AssertThat(t, err, is.Not(is.Nil()))
 }
 
 func Test_transformServerMainGo_IsIdempotent(t *testing.T) {
-	in := []byte(`cfg := huma.DefaultConfig("ACME Service", "2.3")`)
+	in := []byte(`cfg := huma.DefaultConfig("ACME Service", openAPIVersion())`)
 	out, err := transformServerMainGo(in, testConfig())
 	then.AssertThat(t, err, is.Nil())
 	then.AssertThat(t, string(out), is.EqualTo(string(in)))
@@ -62,10 +70,10 @@ func Test_transformServerMainGo_IsIdempotent(t *testing.T) {
 func Test_transformServerMainGo_DollarIsLiteral(t *testing.T) {
 	cfg := testConfig()
 	cfg.App.Title = "Cost ${x} $1 API"
-	in := []byte(`cfg := huma.DefaultConfig("Go SAP BTP CF Template", "0.1")`)
+	in := []byte(`cfg := huma.DefaultConfig("Go SAP BTP CF Template", openAPIVersion())`)
 	out, err := transformServerMainGo(in, cfg)
 	then.AssertThat(t, err, is.Nil())
-	then.AssertThat(t, string(out), is.EqualTo(`cfg := huma.DefaultConfig("Cost ${x} $1 API", "2.3")`))
+	then.AssertThat(t, string(out), is.EqualTo(`cfg := huma.DefaultConfig("Cost ${x} $1 API", openAPIVersion())`))
 }
 
 func Test_transformGoMod_ReplacesModuleLine(t *testing.T) {
@@ -503,7 +511,7 @@ func Test_Run_IsAtomicWhenATransformFails(t *testing.T) {
 // Test_Run_ServerMainGoSurvivesBothOverlappingRewriters pins a real
 // regression: cmd/server/main.go is rewritten by two independent
 // passes — the singleFileRewriters entry for transformServerMainGo
-// (OpenAPI title/version) and the tree-wide planGoImports walker (its
+// (OpenAPI title) and the tree-wide planGoImports walker (its
 // own import-path literal). Run's Phase 2 writes every plan entry for
 // that path in order, so whichever entry was planned from the stale,
 // pre-rewrite file would silently clobber the other's change on
@@ -529,7 +537,7 @@ import (
 )
 
 func openAPIConfig() {
-	cfg := huma.DefaultConfig("Go SAP BTP CF Template", "0.1")
+	cfg := huma.DefaultConfig("Go SAP BTP CF Template", openAPIVersion())
 	_ = cfg
 }
 `)
@@ -546,10 +554,10 @@ func openAPIConfig() {
 	if !strings.Contains(string(got), `"github.com/acme/cool-service/examples/adtdiscovery"`) {
 		t.Errorf("import path was not rewritten; got:\n%s", got)
 	}
-	// ... and the OpenAPI title/version (transformServerMainGo), which
+	// ... and the OpenAPI title (transformServerMainGo), which
 	// must not have been reverted by the import-path write.
-	if !strings.Contains(string(got), `huma.DefaultConfig("ACME Service", "2.3")`) {
-		t.Errorf("OpenAPI title/version rewrite was reverted; got:\n%s", got)
+	if !strings.Contains(string(got), `huma.DefaultConfig("ACME Service", openAPIVersion())`) {
+		t.Errorf("OpenAPI title rewrite was reverted; got:\n%s", got)
 	}
 }
 
