@@ -179,12 +179,13 @@ You'll find the Hochfrequenz company and account name a few times in the docs.
 `apply-config` does not touch company-specific values that are upstream attribution, per-fork ownership, or Hochfreqenz-flavoured prose - those are intentional and a fork-author should review (and likely replace) them deliberately.
 The list below is what survives `apply-config` on a freshly-forked tree, with the `rg` command to locate each:
 
-| Item                                     | Where                               | How to find                                              | Why not rewritten                                                                                                                                                                                                                                                 |
-| ---------------------------------------- | ----------------------------------- | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| README prose                             | `README.md`                         | reading                                                  | HF-flavoured by intent; documents the running deploy. Strip or replace as your fork sees fit.                                                                                                                                                                     |
-| Walkthrough                              | `docs/btp-deploy-walkthrough.de.md` | reading                                                  | German + chronological deploy diary; Hochfrequenz-specific by design.                                                                                                                                                                                             |
-| `LICENSE` copyright line                 | `LICENSE`                           | `rg Hochfrequenz LICENSE`                                | Upstream attribution; usually keep + add your own copyright above.                                                                                                                                                                                                |
-| `SAP_DESTINATION` in the deploy workflow | `.github/workflows/deploy.yml`      | `rg '^  SAP_DESTINATION: ' .github/workflows/deploy.yml` | Runtime configuration, not a rewritten literal: the workflow's `env:` block carries the repo's own destination (`HF_S4`) and an empty `SAP_CLIENT`. Set both for your landscape; the deploy fails before `cf auth` on an empty destination or a malformed client. |
+| Item                                     | Where                               | How to find                                              | Why not rewritten                                                                                                                                                                                                                                                                                                                                |
+| ---------------------------------------- | ----------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| README prose                             | `README.md`                         | reading                                                  | HF-flavoured by intent; documents the running deploy. Strip or replace as your fork sees fit.                                                                                                                                                                                                                                                    |
+| Walkthrough                              | `docs/btp-deploy-walkthrough.de.md` | reading                                                  | German + chronological deploy diary; Hochfrequenz-specific by design.                                                                                                                                                                                                                                                                            |
+| `LICENSE` copyright line                 | `LICENSE`                           | `rg Hochfrequenz LICENSE`                                | Upstream attribution; usually keep + add your own copyright above.                                                                                                                                                                                                                                                                               |
+| `SAP_DESTINATION` in the deploy workflow | `.github/workflows/deploy.yml`      | `rg '^  SAP_DESTINATION: ' .github/workflows/deploy.yml` | Runtime configuration, not a rewritten literal: the workflow's `env:` block carries the repo's own destination (`HF_S4`) and an empty `SAP_CLIENT`. Set both for your landscape; the deploy fails before `cf auth` on an empty destination or a malformed client.                                                                                |
+| XSUAA instance name and xsappname        | `config.yml`, `xs-security.json`    | `rg '^  xsuaa: ' config.yml`                             | Per-fork choice. Pick your own `services.xsuaa` (or blank it); the template's `go-xsuaa` belongs to its own deployment. An existing instance keeps the `xsappname` it was created with, so after `apply-config` renames `xsappname` create a NEW XSUAA instance. Whether `cf update-service` can change an instance's `xsappname` is unverified. |
 
 `.github/workflows/template-guards.yml` runs each documented `rg` pattern against the upstream tree on every PR - if a row's pattern stops matching anything on this repo, the gate fails. That surfaces bit-rot (item removed without doc update) before the list quietly goes stale; forks that strip an item legitimately can drop the row from the table or relax the gate.
 
@@ -322,8 +323,7 @@ This section shows gin's `binding:` tags. huma handlers use different tags; see 
 Sanitising a bad payload in ABAP is painful - data-type shaping is verbose, exception handling is heavy, and you cannot easily test an error path without a full transport-request round-trip.
 The same sanitising in Go is a struct tag and one line. Put the discipline as far to the left as possible.
 
-> [!TIP]
-> **Rule of thumb.** Every byte that reaches `svc.CallOnPremise` has already passed type checks, required-field checks, format and range checks, and enum-value checks in the Gin handler.
+> [!TIP] > **Rule of thumb.** Every byte that reaches `svc.CallOnPremise` has already passed type checks, required-field checks, format and range checks, and enum-value checks in the Gin handler.
 > If a request can fail validation, it fails here — with a `400` and a clear message - not on the SAP side with a Short Dump.
 > Make use of [Gins integrated validation with validator tags](https://gin-gonic.com/en/docs/binding/binding-and-validation/) on the model structs.
 
@@ -357,8 +357,7 @@ huma never calls go-playground/validator, so a `binding:` or `validate:` tag on 
 
 **Test the rule, not the tag.** Assert that a near-miss input (one character too long, a lowercase letter, a trailing newline) is rejected with 400/422 **and** that the fake `OnPremCaller` received no call. A test that compares the tag string passes for an inert `binding:` tag on a huma struct.
 
-> [!TIP]
-> **Do not fool around with raw byte slices.**
+> [!TIP] > **Do not fool around with raw byte slices.**
 > The raw-forward pattern - reading `c.Request.Body` and piping it straight into `svc.CallOnPremise` - is what `ginpingo.ProxyHandler` does and why the template does not wire that route by default (see previous sub-section).
 > For every endpoint you write: unmarshal into a typed struct (huma does it from its schema tags; a gin exception uses the [model binding which Gin provides you](https://gin-gonic.com/en/docs/binding/binding-and-validation/)), validate via struct tags (or an explicit `Validate()`), marshal the ABAP-side shape yourself, and - if SAP returns XML - parse it back into Go structs and emit JSON, the way `examples/adtcheckrun/` and `examples/adtdiscovery/` do. `[]byte` and `json.RawMessage` that travel to `svc.CallOnPremise` unchecked are how SAP ends up with Short Dumps and how you end up debugging across three layers at 23:00.
 
@@ -494,8 +493,7 @@ The split exists because putting `user_name` into the access log looks convenien
 
 ### Calling SAP with a POST / CSRF
 
-> [!IMPORTANT]
-> **A read is a read whatever verb carries it.** A `POST` used only because the input does not fit in a URL (a filter tree, a long key list) goes through `CallOnPremise` and `btpingo.OnPremCaller`, not `CallOnPremiseMutating`. `CallOnPremiseMutating` always fetches a CSRF token first, from `WithCSRFFetchPath` (default `/sap/bc/adt/discovery`). If that path issues no token, for example your own ICF node with CSRF protection off, the call fails before your request is sent and surfaces as a 502 "on-premise transport error", which looks like a network problem. `OnPremMutator` is for calls that change SAP state, and it needs a fetch path that issues a token.
+> [!IMPORTANT] > **A read is a read whatever verb carries it.** A `POST` used only because the input does not fit in a URL (a filter tree, a long key list) goes through `CallOnPremise` and `btpingo.OnPremCaller`, not `CallOnPremiseMutating`. `CallOnPremiseMutating` always fetches a CSRF token first, from `WithCSRFFetchPath` (default `/sap/bc/adt/discovery`). If that path issues no token, for example your own ICF node with CSRF protection off, the call fails before your request is sent and surfaces as a 502 "on-premise transport error", which looks like a network problem. `OnPremMutator` is for calls that change SAP state, and it needs a fetch path that issues a token.
 
 SAP ICF nodes enforce an [X-CSRF-Token handshake](https://help.sap.com/docs/btp/sap-business-technology-platform/cross-site-request-forgery-protection-3ae1ed51.html) on every write (POST / PUT / DELETE / PATCH): you fetch a token with a GET first, attach it plus the session cookies SAP sets alongside it on the mutating call, and re-fetch once on `403 X-CSRF-Token: Required`.
 Getting that dance wrong will lead to a HTTP 403 response from you SAP.
@@ -818,13 +816,15 @@ Note the **Location ID** the connector you will use was registered with (Cloud C
 
 #### 2. Three service instances
 
-Create the XSUAA, Destination, and Connectivity instances with these **exact names** (referenced by `manifest.yml`):
+Create the XSUAA, Destination, and Connectivity instances under the names `manifest.yml` binds, which are the `services:` values of `config.yml` (`<services.xsuaa>`, `<services.destination>`, `<services.connectivity>`). This template's own deployment uses `go-xsuaa`, `go-dest` and `go-cc`; a fork sets its own XSUAA name there (or blanks it to get `<app.name>-xsuaa`) and runs `apply-config`.
 
 ```sh
-cf create-service xsuaa application go-xsuaa -c xs-security.json
-cf create-service destination lite    go-dest
-cf create-service connectivity lite   go-cc
+cf create-service xsuaa application <services.xsuaa> -c xs-security.json
+cf create-service destination lite    <services.destination>
+cf create-service connectivity lite   <services.connectivity>
 ```
+
+Binding another app's XSUAA instance shares its OAuth client and scope namespace (reasoned from the `xsappname` qualification of scopes, not measured). Destination and connectivity instances carry no app-specific configuration and may be shared.
 
 `cf push` (step 4 below) binds them to the app automatically via `manifest.yml`'s `services:` section.
 
@@ -969,7 +969,7 @@ The shipped `xs-security.json` has an empty `redirect-uris` array — we cannot 
 
 1. Find the approuter route: `cf app go-btp-mwe-web` (it prints the `routes:` — note the HTTPS URL).
 2. Edit `xs-security.json` and add `"https://<approuter-host>.<domain>/**"` to `oauth2-configuration.redirect-uris`.
-3. Push the updated security config: `cf update-service go-xsuaa -c xs-security.json`.
+3. Push the updated security config: `cf update-service <services.xsuaa> -c xs-security.json` (your own instance; this sends the descriptor to whichever instance you name).
 4. **Immediately run `git restore xs-security.json`** so your deploy-specific URL doesn't end up in a commit. `redirect-uris` lives inside XSUAA now; the file in the repo stays empty by convention, one edit per deploy, never committed.
 
 Skipping this yields "redirect URI mismatch" on the first OAuth login.

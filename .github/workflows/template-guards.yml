@@ -241,6 +241,7 @@ jobs:
           LICENSE Hochfrequenz copyright|rg --quiet Hochfrequenz LICENSE
           CODEOWNERS Hochfrequenz team|rg --quiet Hochfrequenz .github/CODEOWNERS
           deploy.yml SAP_DESTINATION|rg --quiet '^  SAP_DESTINATION: ' .github/workflows/deploy.yml
+          config.yml services.xsuaa|rg --quiet '^  xsuaa: ' config.yml
           PATTERNS
           if [ "$fail" -ne 0 ]; then
             exit 1
