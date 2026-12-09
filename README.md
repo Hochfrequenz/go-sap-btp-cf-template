@@ -57,11 +57,12 @@ The approuter (`AR`) ships and deploys by default, but it is not required — se
 4. [Adding your service — the 80 % case](#adding-your-service--the-80--case)
 5. [Deployment](#deployment)
 6. [Continuous deployment](#continuous-deployment)
-7. [Local development](#local-development)
-8. [Extension points](#extension-points)
-9. [What this MWE deliberately does _not_ do](#what-this-mwe-deliberately-does-not-do)
-10. [How it works under the hood](#how-it-works-under-the-hood)
-11. [References](#references)
+7. [One binary, several SAP systems](#one-binary-several-sap-systems)
+8. [Local development](#local-development)
+9. [Extension points](#extension-points)
+10. [What this MWE deliberately does _not_ do](#what-this-mwe-deliberately-does-not-do)
+11. [How it works under the hood](#how-it-works-under-the-hood)
+12. [References](#references)
 
 ## Do you need the approuter?
 
@@ -1336,6 +1337,32 @@ func pageCursor(last string) string { return last }
 ```
 
 This was run once with golangci-lint 2.13.2 on 2026-12-09 (CI pins another 2.x version): the annotated function passed, and an identical unannotated one was reported as `unused`. A bare `//nolint:unused` without a reason, or a file-wide or package-wide exception, is not the pattern.
+
+## One binary, several SAP systems
+
+One build of this service can serve several SAP systems and clients. The unit is a **deployment**: one CF app (plus its approuter, if you keep it) per SAP system and client, all running the same binary, differing only in configuration.
+
+- **What differs per deployment** is exactly the runtime configuration in [Runtime configuration](#runtime-configuration-sap_destination-sap_client-and-xsuaa_required_scope): the BTP Destination (`SAP_DESTINATION`), the SAP client (`SAP_CLIENT`), and optionally the scope the API requires (`XSUAA_REQUIRED_SCOPE`), plus the app's own name (`backend-host`). Nothing in the code names a system: no handler carries a destination literal, and `sap-client` is sent from one place.
+- **Service instances.** A destination and a connectivity instance can be shared by deployments, because the Destination service holds one destination per SAP system anyway. XSUAA is different: each app should have its **own** XSUAA instance, otherwise every deployment accepts every other deployment's tokens. `manifest.yml` binds the instances it names (`go-xsuaa`, `go-dest`, `go-cc`) for every app it pushes, so out of the box the deployments of a matrix share one XSUAA instance; to separate them, give each deployment its own manifest or bind its own instance after the push. This repository does not automate that.
+- **Several deployments from one release.** `deploy.yml` can push more than one deployment per release: the **default leg** is the workflow's own `env:` block, and further legs come from the repository variable `EXTRA_DEPLOYMENTS`, one JSON object per leg:
+
+  ```json
+  [
+    {
+      "name": "prod",
+      "backend_host": "my-service-prod",
+      "sap_destination": "SAP_PROD",
+      "sap_client": "100",
+      "xsuaa_required_scope": ""
+    }
+  ]
+  ```
+
+  Before any `cf auth`, `.github/scripts/plan-deployments.sh` refuses the whole release, naming every problem, if a value is malformed or if legs collide: the same app name (two legs would overwrite one app, silently), the same destination (a system compared with itself, silently), the same leg name, or an app name that is another leg's approuter (`<backend_host>-web`). A leg's failure does not abort the others (`fail-fast: false`). The values are plain, not secrets. The details, and what is measured and what is only reasoned, are under [Continuous deployment](#continuous-deployment).
+
+- **Deploying without a checkout.** Every release carries the binary, the manifest, `xs-security.json`, `vars.example.yml` and `SHA256SUMS` as assets: see [Release assets](#release-assets-cf-push-without-a-go-toolchain).
+- **Why one process does not serve several systems (multitenancy in the process was rejected downstream).** A product built from this template ran one binary against two SAP systems and chose one deployment per system rather than one process holding several destinations. The reasons are that a single process would pool three things that should stay apart: the SAP technical user's **lock risk** (the logon breaker and the lockout counter of one user would be shared between systems), the **concurrency budget** (one memory bound and one set of work processes for callers of different systems), and the **trust domain** (a token valid for one system would reach another). That is the downstream product's reasoning, not something measured here.
+- **Checking which system answered.** A wrong or missing client does not fail: without `sap-client` the system's default client answers, with data from whichever client that is. Have your ABAP backend report the client it ran in (see `docs/abap-backend-playbook.md`) so a consumer can verify the deployment.
 
 ## Local development
 
