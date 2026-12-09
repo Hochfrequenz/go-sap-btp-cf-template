@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sort"
 	"strings"
 	"testing"
@@ -34,6 +36,15 @@ func (fakeRouteMutator) CallOnPremiseMutating(_ context.Context, _, _, _ string,
 	return nil, nil
 }
 
+// stubReady stands in for the /readyz handler (btpingo.Readiness in
+// production) so router tests never probe anything.
+type stubReady struct{}
+
+func (stubReady) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = io.WriteString(w, `{"status":"ok","upstream":"ok"}`)
+}
+
 // Test_RouterAllowList pins the exact set of routes buildRouter mounts.
 // It walks the REAL gin route table (r.Routes()), not the OpenAPI document —
 // POST /api/adt-checkrun is gin-registered and appears in no OpenAPI spec,
@@ -46,7 +57,7 @@ func (fakeRouteMutator) CallOnPremiseMutating(_ context.Context, _, _, _ string,
 // the surprise #125 is about.
 func Test_RouterAllowList(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	r := buildRouter(func(c *gin.Context) { c.Next() }, fakeRouteCaller{}, fakeRouteMutator{}, logger)
+	r := buildRouter(func(c *gin.Context) { c.Next() }, fakeRouteCaller{}, fakeRouteMutator{}, stubReady{}, logger)
 
 	got := make(map[string]bool) // "METHOD /path" -> true
 	for _, ri := range r.Routes() {
@@ -61,6 +72,8 @@ func Test_RouterAllowList(t *testing.T) {
 	want := map[string]bool{
 		"GET /healthz":           true,
 		"GET /version":           true,
+		"GET /readyz":            true,
+		"HEAD /readyz":           true,
 		"GET /api/me":            true,
 		"GET /api/adt-discovery": true,
 		"POST /api/adt-checkrun": true,
@@ -110,7 +123,7 @@ func diff(a, b map[string]bool) []string {
 // in isolation.
 func Test_ServedOpenAPISpec_DeclaresAPIServer(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	r := buildRouter(func(c *gin.Context) { c.Next() }, fakeRouteCaller{}, fakeRouteMutator{}, logger)
+	r := buildRouter(func(c *gin.Context) { c.Next() }, fakeRouteCaller{}, fakeRouteMutator{}, stubReady{}, logger)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/openapi.json", nil)
 	rec := httptest.NewRecorder()
@@ -133,4 +146,75 @@ func Test_ServedOpenAPISpec_DeclaresAPIServer(t *testing.T) {
 	if spec.Servers[0].URL != "/api" {
 		t.Errorf("spec.servers[0].url = %q, want %q", spec.Servers[0].URL, "/api")
 	}
+}
+
+// Test_ServedOpenAPISpec_PublishesEnvelopeErrors pins that the served
+// document publishes the envelope as the error schema. It cannot catch a
+// wrong ORDER of Install and Register on its own: Install runs once per
+// process, and an earlier test's buildRouter has already run it.
+// Test_HumapingoInstall_PrecedesRegistration checks the order.
+func Test_ServedOpenAPISpec_PublishesEnvelopeErrors(t *testing.T) {
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	r := buildRouter(func(c *gin.Context) { c.Next() }, fakeRouteCaller{}, fakeRouteMutator{}, stubReady{}, logger)
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/openapi.json", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/openapi.json: got %d", rec.Code)
+	}
+	var spec struct {
+		Paths map[string]map[string]struct {
+			Responses map[string]struct {
+				Content map[string]json.RawMessage `json:"content"`
+			} `json:"responses"`
+		} `json:"paths"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &spec); err != nil {
+		t.Fatal(err)
+	}
+	def, ok := spec.Paths["/adt-discovery"]["get"].Responses["default"]
+	if !ok {
+		t.Fatalf("no default (error) response published for GET /adt-discovery")
+	}
+	if _, ok := def.Content["application/json"]; !ok {
+		t.Errorf("default response content types: got %v, want application/json (the btpingo envelope)", keys(def.Content))
+	}
+	if _, ok := def.Content["application/problem+json"]; ok {
+		t.Errorf("default response still published as application/problem+json: humapingo.Install ran too late")
+	}
+}
+
+// Test_HumapingoInstall_PrecedesRegistration checks in the source that
+// buildRouter calls humapingo.Install before it builds the huma API and
+// registers operations. huma derives the published error schema at
+// registration, and Install is once-per-process, so a served-document
+// test in this package cannot see a wrong order; production, which calls
+// buildRouter once, would publish application/problem+json.
+func Test_HumapingoInstall_PrecedesRegistration(t *testing.T) {
+	src, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	install := bytes.Index(src, []byte("\thumapingo.Install()"))
+	if install < 0 {
+		t.Fatal("main.go: no humapingo.Install() call")
+	}
+	for _, later := range []string{"humagin.NewWithGroup(", "adtdiscovery.Register("} {
+		i := bytes.Index(src, []byte(later))
+		if i < 0 {
+			t.Fatalf("main.go: no %s call", later)
+		}
+		if i < install {
+			t.Errorf("main.go: %s comes before humapingo.Install()", later)
+		}
+	}
+}
+
+func keys[V any](m map[string]V) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }

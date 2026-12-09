@@ -12,7 +12,8 @@ Fork it, fill in one `config.yml`, `cf push` and you get a production-grade Go b
 | **SAP connectivity** | Three-leg dance (XSUAA → Destination service → Connectivity proxy → Cloud Connector) with pluggable `DestinationAuthenticator` (ships `NoAuthentication` + `BasicAuthentication`; Principal Propagation plugs in)           |
 | **CSRF on writes**   | Automatic fetch → attach → retry; one `svc.CallOnPremiseMutating(…)` call                                                                                                                                                   |
 | **Typed handlers**   | Two demo endpoints (`GET /api/adt-discovery`, `POST /api/adt-checkrun`) with request validation, typed responses, and one-method-fake tests                                                                                 |
-| **Error envelope**   | `ginpingo.AbortError` + stable JSON error shape with request IDs                                                                                                                                                            |
+| **Error envelope**   | `ginpingo.AbortError` (gin) and `humapingo.Error` (huma) + one stable JSON error shape with request IDs                                                                                                                     |
+| **SAP logon safety** | Logon breaker that stops calls after SAP rejected the technical user's password, before SAP locks the user; `/readyz` probe of the whole on-prem chain                                                                      |
 | **Compression**      | Responses gzip- or zstd-compressed per `Accept-Encoding` (zstd preferred when both are offered) via [`btpingo.CompressHandler`](https://github.com/hochfrequenz/btpingo/blob/v0.2.0/compress.go) at the `http.Server` level |
 | **CI / CD**          | GitHub Actions pipeline: lint, test, template + product guards, `cf push` to Cloud Foundry                                                                                                                                  |
 | **Fork tooling**     | `go run ./cmd/apply-config` rewrites module path, app name, CF coordinates, and destination names from `config.yml` — one command, whole tree                                                                               |
@@ -165,12 +166,12 @@ You'll find the Hochfrequenz company and account name a few times in the docs.
 `apply-config` does not touch company-specific values that are upstream attribution, per-fork ownership, or Hochfreqenz-flavoured prose - those are intentional and a fork-author should review (and likely replace) them deliberately.
 The list below is what survives `apply-config` on a freshly-forked tree, with the `rg` command to locate each:
 
-| Item                     | Where                               | How to find                                                           | Why not rewritten                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| ------------------------ | ----------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| README prose             | `README.md`                         | reading                                                               | HF-flavoured by intent; documents the running deploy. Strip or replace as your fork sees fit.                                                                                                                                                                                                                                                                                                                                                                |
-| Walkthrough              | `docs/btp-deploy-walkthrough.de.md` | reading                                                               | German + chronological deploy diary; Hochfrequenz-specific by design.                                                                                                                                                                                                                                                                                                                                                                                        |
-| `LICENSE` copyright line | `LICENSE`                           | `rg Hochfrequenz LICENSE`                                             | Upstream attribution; usually keep + add your own copyright above.                                                                                                                                                                                                                                                                                                                                                                                           |
-| Demo routes              | `cmd/server/main.go`                | `rg '^\s*(adtdiscovery\|adtcheckrun)\.Register\(' cmd/server/main.go` | The two demo `Register` calls go live once `examples.destination_name` points at your destination; remove them if you don't want the routes. If you remove them, also remove the `GET /api/adt-discovery` and `POST /api/adt-checkrun` entries from the allow-list in `cmd/server/router_test.go` (or `Test_RouterAllowList` fails), and remove this row plus its matching `PATTERNS` entry in `template-guards.yml` (or the gate stays red with zero hits). |
+| Item                     | Where                               | How to find                                                           | Why not rewritten                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ------------------------ | ----------------------------------- | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| README prose             | `README.md`                         | reading                                                               | HF-flavoured by intent; documents the running deploy. Strip or replace as your fork sees fit.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Walkthrough              | `docs/btp-deploy-walkthrough.de.md` | reading                                                               | German + chronological deploy diary; Hochfrequenz-specific by design.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `LICENSE` copyright line | `LICENSE`                           | `rg Hochfrequenz LICENSE`                                             | Upstream attribution; usually keep + add your own copyright above.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Demo routes              | `cmd/server/main.go`                | `rg '^\s*(adtdiscovery\|adtcheckrun)\.Register\(' cmd/server/main.go` | The two demo `Register` calls go live once `examples.destination_name` points at your destination; remove them if you don't want the routes. If you remove them, also remove the `GET /api/adt-discovery` and `POST /api/adt-checkrun` entries from the allow-list in `cmd/server/router_test.go` (or `Test_RouterAllowList` fails), and remove this row plus its matching `PATTERNS` entry in `template-guards.yml` (or the gate stays red with zero hits). `newReadiness` in the same file probes SAP through `adtdiscovery.Probe`: replace it with a probe of your own backend before you delete the example. |
 
 `.github/workflows/template-guards.yml` runs each documented `rg` pattern against the upstream tree on every PR - if a row's pattern stops matching anything on this repo, the gate fails. That surfaces bit-rot (item removed without doc update) before the list quietly goes stale; forks that strip an item legitimately can drop the row from the table or relax the gate.
 
@@ -378,14 +379,22 @@ The **underlying `err`** goes to `slog.ErrorContext` server-side with the status
 > **Two helpers turn the user-facing message into something diagnostic without leaking err details.**
 > Use them instead of a hand-written constant string when calling `svc.CallOnPremise` / `svc.CallOnPremiseMutating`:
 >
-> - **err path** — `kind, detail := btpingo.ClassifyOnPremError(err)` returns a typed `OnPremFailureKind` (`destination_not_found`, `response_too_large`, `timeout`, `canceled`, `transport_error`) plus a stable, client-safe detail string. Pass `detail` as the user message; log `kind` server-side so operators can filter / aggregate. See `examples/adtdiscovery/handler.go` for the canonical pattern.
+> - **err path** — `kind, detail := btpingo.ClassifyOnPremError(err)` returns a typed `OnPremFailureKind` (`destination_not_found`, `response_too_large`, `timeout`, `canceled`, `transport_error`, `sap_client_conflict`, `logon_rejected`) plus a stable, client-safe detail string. `btpingo.RecommendedStatus(kind)` returns the HTTP status btpingo recommends for each kind; the examples answer `logon_rejected` with 503 `sap_logon_rejected` and everything else with 502. Pass `detail` as the user message; log `kind` server-side so operators can filter / aggregate. See `examples/adtdiscovery/handler.go` for the canonical pattern.
 > - **non-2xx-from-SAP path** — `btpingo.OnPremNon2xxDetail(resp.StatusCode)` returns `"on-premise system returned HTTP <status>"`. Surfaces the SAP status to the client without leaking the response body. Used by both `examples/adtdiscovery/handler.go` (huma) and `examples/adtcheckrun/handler.go` (gin/`AbortError`).
 >
 > The wire format of both helpers is part of `btpingo`'s public API surface (see [`doc.go`](https://pkg.go.dev/github.com/hochfrequenz/btpingo)); changes are called out in `btpingo`'s generated release notes (`gh release create --generate-notes`), not a hand-written CHANGELOG. Forks pinning the old constant strings in alert rules need to update when they bump the dependency.
 
 One exception where it's safe (and useful) to pass `err.Error()` as the user message: `go-playground/validator` errors from `c.ShouldBindJSON`. Those messages describe struct-tag violations that the client caused and needs to fix. End such a line with `// product-guards: validator-message`: `.github/workflows/product-guards.yml` fails CI on any other `.Error()` that reaches a response writer, on a hand-rolled `gin.H{"error": ...}`, `http.Error` or `c.AbortWithStatusJSON`, and on a huma error constructor given an error value besides its message (literal `&huma.ErrorDetail{...}` without `Value` is allowed).
 
-Canonical codes live in [`btpingo`'s `httperr.go`](https://github.com/hochfrequenz/btpingo/blob/v0.1.0/httperr.go) (`CodeInvalidRequest`, `CodeUnauthorized`, `CodeForbidden`, `CodeNotFound`, `CodeMethodNotAllowed`, `CodeRequestTooLarge`, `CodeUpstreamUnreachable`, `CodeInternal`); declare your own `ErrorCode` constants if you need more. Failure-classification helpers live in [`btpingo`'s `classifier.go`](https://github.com/hochfrequenz/btpingo/blob/v0.1.0/classifier.go) and [`non2xx_detail.go`](https://github.com/hochfrequenz/btpingo/blob/v0.1.0/non2xx_detail.go).
+Canonical codes live in [`btpingo`'s `httperr.go`](https://github.com/hochfrequenz/btpingo/blob/v0.1.0/httperr.go) (`CodeInvalidRequest`, `CodeUnauthorized`, `CodeForbidden`, `CodeNotFound`, `CodeMethodNotAllowed`, `CodeRequestTooLarge`, `CodeUpstreamUnreachable`, `CodeInternal`, `CodeSAPLogonRejected`); declare your own `ErrorCode` constants if you need more (lowercase snake_case, stable once released, never a built-in name with a different meaning).
+
+**huma handlers use the same envelope.** `buildRouter` calls `humapingo.Install()` before the first `huma.Register`, so every huma error, huma's own 422 validation errors included, answers as the envelope above with `request_id`. In a huma handler, return
+
+```go
+return nil, humapingo.Error(ctx, http.StatusBadGateway, btpingo.CodeUpstreamUnreachable, detail)
+```
+
+and never `huma.Error502BadGateway(...)` and friends: those have no context, so their envelope carries an empty `request_id`, the one field a support ticket needs. Failure-classification helpers live in [`btpingo`'s `classifier.go`](https://github.com/hochfrequenz/btpingo/blob/v0.1.0/classifier.go) and [`non2xx_detail.go`](https://github.com/hochfrequenz/btpingo/blob/v0.1.0/non2xx_detail.go).
 
 ---
 
@@ -463,6 +472,81 @@ A complete example with a handler test lives in [`examples/adtcheckrun/`](exampl
 
 ---
 
+### Protect the SAP technical user: the logon breaker
+
+With a `BasicAuthentication` destination, every on-premise call logs on to SAP with the destination's technical user.
+SAP locks that user after `login/fails_to_user_lock` failed logons in a row.
+The parameter is set per system (RZ11, or the user's security policy); SAP's default is **5**.
+Only a successful logon resets the count, waiting does not.
+So once the destination password is wrong or has been rotated in SAP, every further call brings the user closer to the lock, and a locked technical user is an incident in the SAP system, not only in your app.
+
+The template therefore installs btpingo's logon breaker in `cmd/server/main.go`:
+
+```go
+breaker := btpingo.NewLogonBreaker()
+svc, err := btpingo.NewService(env,
+    btpingo.WithUserAgent(buildUserAgent()),
+    btpingo.WithLogonBreaker(breaker),
+)
+```
+
+What it does, per destination:
+
+- Until SAP first answers with a 2xx or a 401, only one call at a time reaches SAP, so a burst right after startup cannot lock the user. The other calls wait, at most for the call timeout. Other statuses (403, 404, 500) do not end this phase.
+- A rejected logon (a 401 with a `WWW-Authenticate` challenge) **opens** the breaker. Calls then fail at once, without reaching SAP, with `btpingo.ErrLogonRejected`. The examples answer them with **503** and code `sap_logon_rejected`, not 502, because retrying does not help.
+- One probe call is let through every 15 minutes (`btpingo.WithBreakerInterval`). An accepted probe closes the breaker.
+- A rejected probe **latches** the breaker (`btpingo.WithBreakerLatchAfter`, default 1): no more calls until the app restarts.
+- It covers every attempt of the Service, the CSRF token fetch of `CallOnPremiseMutating` included, and it switches off the one replay after a 401 (`WithRetry401(false)`), because a replay would cost a second failed logon.
+- It logs at ERROR when it opens, when a probe is rejected and when it latches, and at INFO when it closes again. It never logs credentials.
+
+**How many failed logons one wrong password costs**, with the default latch of 1.
+The breaker's state is in memory, so every app instance and every restart has its own budget.
+
+| Situation                                                   | Failed logons per instance and start              |
+| ----------------------------------------------------------- | ------------------------------------------------- |
+| Wrong password at startup                                   | 2                                                 |
+| The same, if something strips the `WWW-Authenticate` header | 4                                                 |
+| Password goes bad while N calls are in flight               | N + 1 (3N + 1 with stripped challenges)           |
+| Each further restart or instance                            | adds its own budget: a third start locks the user |
+
+Both startup cases stay below SAP's default of 5. Two consequences:
+
+- **Fix the destination before you restart the app.** Two starts with a wrong password cost 4 failed logons; a third locks the user. Scaling to several instances multiplies the budget the same way.
+- **Check the parameter in your system.** A latch of L needs `1 + L < login/fails_to_user_lock`, and `3 + L <` it if a proxy may strip the challenge. With a stricter system value than 5, or failed logons from someone else on the same user since its last good logon, the margin is smaller. Raising the latch trades this protection for availability; do not raise it above 1 against the default of 5.
+
+Recovery: fix the password in the destination (or unlock the user in SU01), then wait for the next probe, or restart the app if the breaker has latched.
+
+**When not to use it.** The breaker is for destinations that log on with one technical user (`BasicAuthentication`). With principal propagation, a 401 is one end user's problem, and a breaker would pause every caller; remove `WithLogonBreaker` (and the `WithReadinessGate` below) there.
+
+### Readiness: `/readyz`
+
+`/healthz` says the process serves. `/readyz` says whether the app can reach SAP: Destination service, Connectivity proxy, Cloud Connector, and the technical user's logon.
+It is `btpingo.NewReadiness`, mounted on the root router for `GET` and `HEAD`, outside the JWT middleware like the other probes:
+
+- The body is one of two constants: `{"status":"ok","upstream":"ok"}` with 200, or `{"status":"degraded","upstream":"unreachable"}` with 503. No error text, host or system ID reaches an anonymous caller; the cause is in the app log.
+- The result is cached for 30 seconds, failures too, and concurrent requests share one probe, so an anonymous caller cannot cause more than one SAP call per 30 seconds.
+- The probe (`adtdiscovery.Probe`, `GET /sap/bc/adt/discovery`) goes through the same Service as the handlers, so the logon breaker counts it. `WithReadinessGate(breaker.Gate)` answers "not ready" without probing while the breaker refuses calls, and drops a cached "ready" when it opens.
+- Replace the probe with the cheapest read-only GET of your own backend, for example a `/system` endpoint (see `docs/abap-backend-playbook.md`).
+
+Keep Cloud Foundry's health check off `/readyz` (the manifest leaves it on the default port check). A health check that depends on SAP turns a Cloud Connector outage into app restarts, and with a wrong password each restart costs failed logons.
+
+### Pin the SAP client: `WithSAPClient`
+
+An ICF node logs the user on in the client named by the `sap-client` query parameter. Without it, the ICF service's logon data or the system's `login/system_client` decides, which differs between systems.
+A wrong client either answers 401 (the user does not exist there, indistinguishable from a wrong password) or 200 with data from the wrong client.
+The examples send no `sap-client`. If your destination user lives in a specific client, set it once per destination, not in path constants:
+
+```go
+svc, err := btpingo.NewService(env,
+    btpingo.WithSAPClient("<your-destination>", "123"), // your client, three digits; sent on every call to that destination, CSRF fetch included
+    // …
+)
+```
+
+With `WithSAPClient`, a path or `WithCSRFFetchPath` that already carries `sap-client` is an error (`btpingo.ErrSAPClientConflict`), so there is only one place the client comes from.
+
+---
+
 ### Logging in two levels
 
 The whole codebase runs on Dave Cheney's [two-levels discipline](https://dave.cheney.net/2015/11/05/lets-talk-about-logging).
@@ -529,14 +613,14 @@ Add a field with `validate:"required,oneof=EUR USD GBP"` and the spec carries th
 `adtcheckrun` and `invoicesync` stay gin-style (`func(c *gin.Context)`) - they read `jwtClaims` from the gin context map for their audit log, and surfacing that to a `context.Context`-only huma handler needs a small adapter tracked as follow-up.
 Both can coexist on the same router group; pick one per handler — never mix the two styles in a single endpoint.
 
-| Need                                                                                                                | Pick              | Why                                                                                                                   |
-| ------------------------------------------------------------------------------------------------------------------- | ----------------- | --------------------------------------------------------------------------------------------------------------------- |
-| Read-only (GET) and you want OpenAPI 3.1 / interactive docs coverage                                                | **huma**          | The route auto-appears in `/openapi.json`; no manual spec wiring.                                                     |
-| Mutating (POST / PUT / DELETE / PATCH) and you need `user_name` (or any other claim) from the JWT for audit logging | **gin**           | `c.MustGet(ginpingo.ClaimsContextKey)` is on the hot path; `ginpingo.AbortError` carries the typed envelope.          |
-| Mutating without claim access                                                                                       | **gin** (default) | Same envelope shape as the rest of the typed-error story; consistent with the two existing mutating examples.         |
-| Tied — could go either way                                                                                          | **gin**           | Matches more existing examples (2 of 3); easier for fork-authors to consistency-check against the canonical patterns. |
+| Need                                                                                                                | Pick              | Why                                                                                                                                         |
+| ------------------------------------------------------------------------------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Read-only (GET) and you want OpenAPI 3.1 / interactive docs coverage                                                | **huma**          | The route auto-appears in `/openapi.json`; no manual spec wiring.                                                                           |
+| Mutating (POST / PUT / DELETE / PATCH) and you need `user_name` (or any other claim) from the JWT for audit logging | **gin**           | `c.MustGet(ginpingo.ClaimsContextKey)` is on the hot path; `ginpingo.AbortError` carries the typed envelope.                                |
+| Mutating without claim access                                                                                       | **gin** (default) | Consistent with the two existing mutating examples; gin and huma routes answer errors with the same envelope, so this is a matter of style. |
+| Tied — could go either way                                                                                          | **gin**           | Matches more existing examples (2 of 3); easier for fork-authors to consistency-check against the canonical patterns.                       |
 
-> **Error envelope.** Huma renders errors as RFC 7807 problem-details (`{"title":"Bad Gateway","status":502,"detail":"…"}`); the gin-style handlers use `btpingo.ErrorEnvelope` (`{"error":{"code":"upstream_unreachable","message":"…","request_id":"…"}}`). Aware mismatch: unifying both onto `btpingo.ErrorEnvelope` requires overriding `huma.NewError` so it builds the envelope, reading the ID with `btpingo.RequestIDFromContext(ctx)`. The ID is already on `context.Context`: `ginpingo.RequestID()` puts it there. Until then, clients calling `/api/adt-discovery` see RFC 7807; clients calling `/api/adt-checkrun` see the typed envelope.
+> **Error envelope.** huma routes and gin routes answer errors in one shape, `btpingo.ErrorEnvelope` (`{"error":{"code":"upstream_unreachable","message":"…","request_id":"…"}}`), because `buildRouter` calls `humapingo.Install()` before the first `huma.Register`. Install is process-global and must run before registration: huma derives the error schema it publishes in the OpenAPI document at that point. huma handlers return `humapingo.Error(ctx, status, code, message)`; see [Return errors with a stable envelope](#return-errors-with-a-stable-envelope). huma's `huma.DefaultConfig` still adds a `$schema` key to response bodies, error bodies included.
 
 ### Test your handler without touching SAP
 
@@ -840,8 +924,8 @@ Once this exists (and a handler that references it by name is wired in `buildRou
 
 ### 6. Smoke tests
 
-Three layered checks, running in order. If one fails, the earlier ones still isolate where in the chain things broke. Substitute `<approuter-host>` and `<domain>` for your deploy — typically `go-btp-mwe-web` and e.g. `cfapps.eu10.hana.ondemand.com`.
-All three assume the approuter is kept; without it (see ["Do you need the approuter?"](#do-you-need-the-approuter)),
+Layered checks, running in order. If one fails, the earlier ones still isolate where in the chain things broke. Substitute `<approuter-host>` and `<domain>` for your deploy — typically `go-btp-mwe-web` and e.g. `cfapps.eu10.hana.ondemand.com`.
+All of them assume the approuter is kept; without it (see ["Do you need the approuter?"](#do-you-need-the-approuter)),
 hit `https://<backend-host>.<domain>` directly and use a `client_credentials` bearer token instead of 6b's browser login.
 
 <details>
@@ -869,6 +953,17 @@ Expected: a JSON body with `version`, `commit`, `branch`, and `build_date` field
 ```
 
 The CD pipeline checks this automatically after every deploy — if the fields are still at their defaults it means `-ldflags` injection failed during the build step, and the workflow fails. Like `/healthz`, this endpoint is marked `authenticationType: none` in `web/xs-app.json`.
+
+</details>
+
+<details>
+<summary>6a3. <code>/readyz</code> — the backend reaches SAP (no auth, one call)</summary>
+
+```sh
+curl -i https://<approuter-host>.<domain>/readyz
+```
+
+Expected: `200` with `{"status":"ok","upstream":"ok"}`. A `503` with `{"status":"degraded","upstream":"unreachable"}` means some leg to SAP failed: destination, Cloud Connector, or the technical user's logon. The body never says which; `cf logs <backend-host> --recent` does (the probe failure is logged at ERROR). Call it **once**: the result is cached for 30 seconds anyway, and while the logon breaker is open `/readyz` answers 503 without calling SAP. See [Readiness: `/readyz`](#readiness-readyz).
 
 </details>
 
@@ -912,6 +1007,7 @@ Why `/sap/bc/adt/discovery` as the probe: it's a standard ABAP Development Tools
 - `401 invalid audience` or `... invalid issuer`: section 7. The JWT middleware expects a token shape XSUAA does not emit. Fix is in `btpingo`'s `auth.go`.
 - `502` from the Go backend: the destination lookup succeeded but the on-premise call failed. Most common causes: the destination's virtual host is not exposed by the Cloud Connector, or the Cloud Connector is red.
 - `403` with an SAP-branded body: the destination's stored user authenticated successfully but does not have authorization for the path you chose. Switch the path, not the destination.
+- `502` with `on-premise system returned HTTP 401`, then `503` `sap_logon_rejected` on every further call: SAP rejected the destination user's logon (wrong password, locked user, user missing in the client) and the logon breaker stopped further calls before SAP locks the user. Fix the destination, check the user in SU01, then restart the app if the breaker latched. See [the logon breaker](#protect-the-sap-technical-user-the-logon-breaker).
 
 </details>
 
@@ -1049,7 +1145,7 @@ curl -fsS https://<approuter-host>.<domain>/version            # "version" is th
 cf login && python3 scripts/smoke-btp.py --expect-version vX.Y.Z
 ```
 
-> **Run `scripts/smoke-btp.py` once per deploy, never in a loop.** It reads the XSUAA credentials from `cf env` in memory only (never printed or stored), fetches one `client_credentials` token and calls `/healthz`, `/version` and `GET /api/me` once each, stopping at the first failure. `--with-sap` adds `GET /api/adt-discovery`, the one call that **reaches SAP** and logs on with the destination's technical user. With a wrong or expired destination password, one `--with-sap` call can cost **two** failed SAP logons: btpingo re-reads the destination and retries once on a 401 (btpingo v0.5.0 `service.go`). SAP locks the user after a few failed logons (**SAP user lockout**), so run it once, never in a loop, and if a call fails, fix the cause before running it again. On Windows use `py scripts/smoke-btp.py ...` if `python3` is not on PATH. `--app` defaults to the app name from `config.yml` (`apply-config` rewrites the `DEFAULT_APP` literal).
+> **Run `scripts/smoke-btp.py` once per deploy, never in a loop.** It reads the XSUAA credentials from `cf env` in memory only (never printed or stored), fetches one `client_credentials` token and calls `/healthz`, `/version` and `GET /api/me` once each, stopping at the first failure. `--with-sap` adds `GET /api/adt-discovery`, the one call that **reaches SAP** and logs on with the destination's technical user. With a wrong or expired destination password, one `--with-sap` call costs one failed SAP logon, and after that the [logon breaker](#protect-the-sap-technical-user-the-logon-breaker) refuses calls without reaching SAP. A fork that removed the breaker pays **two** per call: btpingo then re-reads the destination and retries once on a 401. SAP locks the user after a few failed logons (**SAP user lockout**), so run it once, never in a loop, and if a call fails, fix the cause before running it again. On Windows use `py scripts/smoke-btp.py ...` if `python3` is not on PATH. `--app` defaults to the app name from `config.yml` (`apply-config` rewrites the `DEFAULT_APP` literal).
 
 **Roll back** by redeploying the previous tag. `deploy.yml` has `workflow_dispatch`, and run from a tag ref it checks out that tag, so the build, the gate and `/version` all refer to the old release:
 
@@ -1215,7 +1311,7 @@ sequenceDiagram
     AR-->>Browser: response
 ```
 
-XSUAA client-credentials tokens are cached with a 30 s refresh leeway and collapsed via singleflight so a burst of concurrent requests does not hammer XSUAA. A `401` from the on-prem system on a GET-style (body-less) call invalidates the cached connectivity token and retries once, so mid-flight token expiry self-heals instead of bubbling up; a `403` is **not** retried (that means "authenticated but not authorized", which a fresh token cannot fix).
+XSUAA client-credentials tokens are cached with a 30 s refresh leeway and collapsed via singleflight so a burst of concurrent requests does not hammer XSUAA. A `401` from the on-prem system on a GET-style (body-less) call invalidates the cached connectivity token and destination. Without a logon breaker, btpingo then retries once, so mid-flight token expiry self-heals instead of bubbling up. The template installs the [logon breaker](#protect-the-sap-technical-user-the-logon-breaker), which switches that replay off (a replay with a wrong password is a second failed logon): the first 401 reaches the client as a 502, and the next call runs with fresh tokens. A `403` is **not** retried (that means "authenticated but not authorized", which a fresh token cannot fix).
 
 ## References
 

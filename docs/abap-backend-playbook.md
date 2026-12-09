@@ -15,7 +15,7 @@ Examples use the namespace `/XYZ/` (files `#xyz#…`). With a customer namespace
 
 ## 1. Conventions both halves agree on
 
-The Go side of these conventions is not in the template. The template's `CallOnPremise` hands your handler the raw response, and `/healthz` is its only probe. Your fork writes the code mapping and `/readyz`. What follows is how the first two products did it.
+The Go side of these conventions is not in the template. The template's `CallOnPremise` hands your handler the raw response, and its `/readyz` probes ADT discovery. Your fork writes the code mapping and points `/readyz` at its own endpoint. What follows is how the first two products did it.
 
 **Every non-2xx the handler answers has a JSON body `{"code":"…"}`, optionally with `"detail"`.** That covers 404, 405, every 4xx and 500. The Go half finds the ABAP code by reading the body. A body that is not JSON, or has no `code`, maps to 502 `upstream_unreachable` ("on-premise system returned HTTP n"). A code the Go build has no mapping for is also a 502, so **ship the Go mapping before the ABAP code goes live**. Go forwards `detail` to its client only for codes whose detail comes from the caller: values the caller sent, or facts the API already publishes. Codes that describe system state keep their detail in the Go log. Keep a detail to one short sentence.
 

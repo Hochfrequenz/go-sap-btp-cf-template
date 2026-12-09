@@ -24,6 +24,7 @@ import (
 
 	"github.com/hochfrequenz/btpingo"
 	"github.com/hochfrequenz/btpingo/ginpingo"
+	"github.com/hochfrequenz/btpingo/humapingo"
 
 	"github.com/hochfrequenz/go-sap-btp-cf-template/examples/adtcheckrun"
 	"github.com/hochfrequenz/go-sap-btp-cf-template/examples/adtdiscovery"
@@ -48,13 +49,34 @@ func main() {
 		os.Exit(1)
 	}
 
-	svc, err := btpingo.NewService(env, btpingo.WithUserAgent(buildUserAgent()))
+	// The logon breaker stops on-prem calls after SAP rejected the
+	// destination user's logon, so a wrong or rotated password cannot
+	// lock the SAP technical user (SAP locks it after
+	// login/fails_to_user_lock failed logons, default 5, and only a
+	// successful logon resets the count). It is for BasicAuthentication
+	// destinations: with principal propagation a 401 is one end user's
+	// problem and must not pause every caller, so drop it there. It
+	// implies WithRetry401(false). Bounds and states: README §"Protect
+	// the SAP technical user: the logon breaker".
+	breaker := btpingo.NewLogonBreaker()
+
+	svc, err := btpingo.NewService(env,
+		btpingo.WithUserAgent(buildUserAgent()),
+		btpingo.WithLogonBreaker(breaker),
+	)
 	if err != nil {
 		logger.Error("btp service init failed", "err", err)
 		os.Exit(1)
 	}
 
-	r := buildRouter(ginpingo.JWT(validator), svc, svc, logger)
+	// /readyz probes the whole on-prem chain through svc, so the probe
+	// is counted and paused by the breaker like any other call. The
+	// gate answers "not ready" without probing while the breaker
+	// refuses calls: an anonymous caller hammering /readyz cannot add
+	// failed logons. Probe results are cached (30 s) and shared.
+	ready := newReadiness(svc, breaker)
+
+	r := buildRouter(ginpingo.JWT(validator), svc, svc, ready, logger)
 
 	port := os.Getenv("PORT")
 	if port == "" {
@@ -187,6 +209,14 @@ func newHTTPServer(port string, r *gin.Engine) *http.Server {
 	}
 }
 
+// newReadiness builds the /readyz handler: adtdiscovery.Probe through
+// caller, gated by breaker. A fork replaces the probe with the cheapest
+// read-only GET of its own backend. A nil breaker disables the gate.
+func newReadiness(caller btpingo.OnPremCaller, breaker *btpingo.LogonBreaker) *btpingo.Readiness {
+	return btpingo.NewReadiness(adtdiscovery.Probe(caller),
+		btpingo.WithReadinessGate(breaker.Gate))
+}
+
 // buildRouter wires the Gin router from its abstract dependencies —
 // NOT from *btpingo.Service directly. Handlers added here are testable
 // with a one-method fake (see examples/*_test.go) and decoupled from
@@ -202,7 +232,11 @@ func newHTTPServer(port string, r *gin.Engine) *http.Server {
 // authority to any authenticated BTP caller. The template ships
 // without such a route; forks that genuinely need one should wire
 // `ginpingo.ProxyHandler(svc)` themselves, gated behind `ginpingo.RequireScope`.
-func buildRouter(authMW gin.HandlerFunc, caller btpingo.OnPremCaller, mutator btpingo.OnPremMutator, logger *slog.Logger) *gin.Engine {
+//
+// ready is the /readyz handler (btpingo.NewReadiness in main). It is a
+// parameter rather than built here so router tests can pass a stub and
+// never probe anything.
+func buildRouter(authMW gin.HandlerFunc, caller btpingo.OnPremCaller, mutator btpingo.OnPremMutator, ready http.Handler, logger *slog.Logger) *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
 	// The backend app is directly reachable on its .cfapps.* route, not
@@ -232,6 +266,16 @@ func buildRouter(authMW gin.HandlerFunc, caller btpingo.OnPremCaller, mutator bt
 		c.String(http.StatusOK, "ok")
 	})
 	r.GET("/version", versionHandler())
+	// /readyz checks the on-prem chain (Destination service, Cloud
+	// Connector, SAP logon); /healthz checks only that the process
+	// serves. Keep CF's health check on /healthz: one that depends on
+	// SAP turns a Cloud Connector outage into app restarts. /readyz is
+	// unauthenticated like the other two probes; its body is one of two
+	// constants ({"status","upstream"}) with no error text or host, and
+	// its results are cached, so an anonymous caller learns only
+	// "reachable or not" and cannot cause more than one probe per TTL.
+	r.GET("/readyz", gin.WrapH(ready))
+	r.HEAD("/readyz", gin.WrapH(ready))
 
 	api := r.Group("/api")
 	// requireJSONBody comes AFTER authMW, not before: an unauthenticated or
@@ -261,6 +305,15 @@ func buildRouter(authMW gin.HandlerFunc, caller btpingo.OnPremCaller, mutator bt
 	// engine root and drop validator from the operations directly,
 	// but the typical case (HF-internal API) is happier with gated
 	// docs.
+	//
+	// humapingo.Install makes every huma error, huma's own 422s
+	// included, answer as btpingo.ErrorEnvelope with request_id, the
+	// same shape ginpingo.AbortError writes for gin routes. It must run
+	// before the first huma.Register (huma derives the published error
+	// schema at registration) and is process-global and once-only
+	// (sync.Once), so calling it here, before anything serves, is safe
+	// and also gives the router tests the production error shape.
+	humapingo.Install()
 	hapi := humagin.NewWithGroup(r, api, openAPIConfig())
 
 	// Two constrained-proxy demos. Both are fully typed (JSON in,

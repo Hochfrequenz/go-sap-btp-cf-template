@@ -20,6 +20,12 @@
       "target": "/version",
       "destination": "GoBackend",
       "authenticationType": "none"
+    },
+    {
+      "source": "^/readyz$",
+      "target": "/readyz",
+      "destination": "GoBackend",
+      "authenticationType": "none"
     }
   ]
 }

@@ -25,7 +25,8 @@ Many fork-authors here are SAP-fluent (ABAP / cockpit / Cloud Connector) but not
 5. **Validate at the Gin / huma boundary.** Request struct with `binding:"required,..."` tags, never raw `c.Request.Body` or `json.RawMessage` to `CallOnPremise`. See README §"Validate and sanitise at the Gin layer, not in SAP".
 6. **Errors via the blessed envelope.**
    - gin handlers: `ginpingo.AbortError(c, status, code, userMessage, underlyingErr)`. Codes live in `btpingo`'s `httperr.go`.
-   - huma handlers: `huma.Error5xx*("user-safe message")`. The classifier `btpingo.ClassifyOnPremError(err)` returns the right kind+detail for the err path; `btpingo.OnPremNon2xxDetail(status)` for the non-2xx-from-SAP path.
+   - huma handlers: `return nil, humapingo.Error(ctx, status, code, "user-safe message")`. Never `huma.Error4xx*` / `huma.Error5xx*`: they have no context, so the envelope carries an empty `request_id`. `buildRouter` calls `humapingo.Install()` before the first `huma.Register`; it is process-global, so never call it again elsewhere, and a handler test package calls it once in `TestMain`.
+   - The classifier `btpingo.ClassifyOnPremError(err)` returns the right kind+detail for the err path; `btpingo.OnPremNon2xxDetail(status)` for the non-2xx-from-SAP path. Kind `logon_rejected` (the logon breaker refused the call) answers 503 with `btpingo.CodeSAPLogonRejected`, not 502; see the examples.
 7. **Destination name comes from config**, not a fresh literal. The constant `destinationName = "..."` in your handler is rewritten by `apply-config` from `examples.destination_name` in `config.yml`. Don't hardcode a different literal — `apply-config` won't catch it.
 8. **Tests use a one-method fake** (handler unit tests).
    - gin: copy `examples/invoicesync/handler_test.go`'s `fakeOnPrem`.
@@ -33,7 +34,7 @@ Many fork-authors here are SAP-fluent (ABAP / cockpit / Cloud Connector) but not
    - mutating: copy `examples/adtcheckrun/handler_test.go`'s `fakeMutator`.
      The CSRF dance is the Service's concern, fully tested in `btpingo`'s `service_csrf_test.go`. Handler tests do not stub it.
    - When you want the real Service behaviour (CSRF, 401 retry, size limit, redirect policy) without SAP, use `btpingotest.HandlerCaller` around a fake SAP `http.Handler` (example: `Test_Handler_ViaHandlerCaller` in `examples/adtdiscovery/handler_test.go`; `btpingotest.NewXSUAA` mocks XSUAA for router tests). Test-only, never import `btpingotest` in production code.
-9. **Add a `// FORK:` comment** at the destination-name constant (mirroring `examples/adtdiscovery/handler.go:107`) if your handler is intended as a fork crib-sheet.
+9. **Add a `// FORK:` comment** at the destination-name constant (mirroring the `destinationName` constant in `examples/adtdiscovery/handler.go`) if your handler is intended as a fork crib-sheet.
 
 ## Forbidden patterns (CI gates these where marked)
 

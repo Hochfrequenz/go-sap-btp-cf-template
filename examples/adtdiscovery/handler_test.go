@@ -7,7 +7,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/corbym/gocrest/is"
@@ -19,9 +21,19 @@ import (
 	"github.com/hochfrequenz/btpingo"
 	"github.com/hochfrequenz/btpingo/btpingotest"
 	"github.com/hochfrequenz/btpingo/ginpingo"
+	"github.com/hochfrequenz/btpingo/humapingo"
 
 	"github.com/hochfrequenz/go-sap-btp-cf-template/examples/adtdiscovery"
 )
+
+// TestMain installs the humapingo error envelope once for this test
+// binary, as cmd/server's buildRouter does in production: huma's error
+// constructors are process-global and must be set before the first
+// huma.Register.
+func TestMain(m *testing.M) {
+	humapingo.Install()
+	os.Exit(m.Run())
+}
 
 // fakeCaller mirrors the OnPremCaller pattern used elsewhere in
 // examples/: one-method fake, no XSUAA / Destination / CC stubbing.
@@ -136,11 +148,10 @@ func Test_Handler_CallsCorrectSAPPath(t *testing.T) {
 }
 
 // Test_Handler_SurfacesUpstreamErrorAs502 pins the upstream-failure
-// path. huma renders errors as the RFC 7807 problem-details model
-// (Title, Status, Detail) — different shape from the gin-style
-// btpingo.ErrorEnvelope used elsewhere in the template. The status is
-// what callers switch on; the detail carries the user-safe message
-// classified by btpingo.ClassifyOnPremError.
+// path. With humapingo installed, huma errors carry the same
+// btpingo.ErrorEnvelope as the gin-style handlers. Clients switch on
+// status and code; the message carries the user-safe detail classified
+// by btpingo.ClassifyOnPremError.
 func Test_Handler_SurfacesUpstreamErrorAs502(t *testing.T) {
 	fake := &fakeCaller{err: errors.New("on-prem system unreachable")}
 	r := newRouter(fake)
@@ -150,11 +161,11 @@ func Test_Handler_SurfacesUpstreamErrorAs502(t *testing.T) {
 	r.ServeHTTP(w, req)
 
 	then.AssertThat(t, w.Code, is.EqualTo(http.StatusBadGateway))
-	var env huma.ErrorModel
+	var env btpingo.ErrorEnvelope
 	then.AssertThat(t, json.Unmarshal(w.Body.Bytes(), &env), is.Nil())
-	then.AssertThat(t, env.Status, is.EqualTo(http.StatusBadGateway))
+	then.AssertThat(t, env.Error.Code, is.EqualTo(btpingo.CodeUpstreamUnreachable))
 	// errors.New(...) has no recognised sentinel → transport-error branch.
-	then.AssertThat(t, env.Detail, is.EqualTo("on-premise transport error"))
+	then.AssertThat(t, env.Error.Message, is.EqualTo("on-premise transport error"))
 	// No leakage of Go error text — the underlying err is captured
 	// for operator side, not surfaced in the envelope.
 	then.AssertThat(t,
@@ -174,9 +185,9 @@ func Test_Handler_ClassifiesDestinationNotFoundAs502(t *testing.T) {
 	r.ServeHTTP(w, req)
 
 	then.AssertThat(t, w.Code, is.EqualTo(http.StatusBadGateway))
-	var env huma.ErrorModel
+	var env btpingo.ErrorEnvelope
 	then.AssertThat(t, json.Unmarshal(w.Body.Bytes(), &env), is.Nil())
-	then.AssertThat(t, env.Detail, is.EqualTo("destination not found"))
+	then.AssertThat(t, env.Error.Message, is.EqualTo("destination not found"))
 }
 
 func Test_Handler_SurfacesMalformedXMLAs502(t *testing.T) {
@@ -193,9 +204,9 @@ func Test_Handler_SurfacesMalformedXMLAs502(t *testing.T) {
 	r.ServeHTTP(w, req)
 
 	then.AssertThat(t, w.Code, is.EqualTo(http.StatusBadGateway))
-	var env huma.ErrorModel
+	var env btpingo.ErrorEnvelope
 	then.AssertThat(t, json.Unmarshal(w.Body.Bytes(), &env), is.Nil())
-	then.AssertThat(t, env.Status, is.EqualTo(http.StatusBadGateway))
+	then.AssertThat(t, env.Error.Code, is.EqualTo(btpingo.CodeUpstreamUnreachable))
 }
 
 func Test_Handler_SurfacesNon2xxAs502(t *testing.T) {
@@ -212,12 +223,12 @@ func Test_Handler_SurfacesNon2xxAs502(t *testing.T) {
 	r.ServeHTTP(w, req)
 
 	then.AssertThat(t, w.Code, is.EqualTo(http.StatusBadGateway))
-	var env huma.ErrorModel
+	var env btpingo.ErrorEnvelope
 	then.AssertThat(t, json.Unmarshal(w.Body.Bytes(), &env), is.Nil())
-	then.AssertThat(t, env.Status, is.EqualTo(http.StatusBadGateway))
+	then.AssertThat(t, env.Error.Code, is.EqualTo(btpingo.CodeUpstreamUnreachable))
 	// SAP HTTP status surfaces in the detail — the diagnosability
 	// fix from issue #68 motivated by PR #67's 400-from-SAP debug pain.
-	then.AssertThat(t, env.Detail, is.EqualTo("on-premise system returned HTTP 500"))
+	then.AssertThat(t, env.Error.Message, is.EqualTo("on-premise system returned HTTP 500"))
 }
 
 // errReader returns a controlled error from Read so the io.ReadAll
@@ -240,9 +251,9 @@ func Test_Handler_SurfacesBodyReadErrorAs502(t *testing.T) {
 	r.ServeHTTP(w, req)
 
 	then.AssertThat(t, w.Code, is.EqualTo(http.StatusBadGateway))
-	var env huma.ErrorModel
+	var env btpingo.ErrorEnvelope
 	then.AssertThat(t, json.Unmarshal(w.Body.Bytes(), &env), is.Nil())
-	then.AssertThat(t, env.Status, is.EqualTo(http.StatusBadGateway))
+	then.AssertThat(t, env.Error.Code, is.EqualTo(btpingo.CodeUpstreamUnreachable))
 }
 
 // Test_Register_AppearsInOpenAPISpec pins that registering the handler
@@ -377,4 +388,88 @@ func Test_Router_WithMockXSUAA(t *testing.T) {
 	withToken := httptest.NewRecorder()
 	r.ServeHTTP(withToken, req)
 	then.AssertThat(t, withToken.Code, is.EqualTo(http.StatusOK))
+}
+
+// Test_Handler_ErrorCarriesRequestID pins the reason for humapingo: the
+// envelope carries the request ID that ginpingo.RequestID put on the
+// context and on the X-Request-Id header, so a support ticket can quote
+// it. huma's own constructors (huma.Error502BadGateway) would leave it
+// empty.
+func Test_Handler_ErrorCarriesRequestID(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(ginpingo.RequestID())
+	adtdiscovery.Register(humagin.NewWithGroup(r, r.Group(""), huma.DefaultConfig("test", "0.0.0")),
+		&fakeCaller{err: errors.New("boom")})
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/adt-discovery", nil))
+
+	then.AssertThat(t, rec.Code, is.EqualTo(http.StatusBadGateway))
+	then.AssertThat(t, rec.Header().Get("Content-Type"), is.EqualTo("application/json"))
+	var env btpingo.ErrorEnvelope
+	then.AssertThat(t, json.Unmarshal(rec.Body.Bytes(), &env), is.Nil())
+	then.AssertThat(t, env.Error.RequestID, is.Not(is.EqualTo("")))
+	then.AssertThat(t, env.Error.RequestID, is.EqualTo(rec.Header().Get(btpingo.RequestIDHeader)))
+}
+
+// Test_Handler_LogonBreakerAnswers503 drives the handler through the
+// real logon breaker (btpingotest.HandlerCaller runs btpingo's own
+// breaker code) against a fake SAP that rejects every logon. The first
+// call reaches SAP and comes back as a 401 (a 502 to the client); from
+// then on the breaker refuses calls without sending them, and the
+// handler answers 503 sap_logon_rejected. SAP sees exactly one failed
+// logon, which is the point: SAP locks the user after
+// login/fails_to_user_lock of them.
+func Test_Handler_LogonBreakerAnswers503(t *testing.T) {
+	var hits atomic.Int32
+	rejectAll := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.Header().Set("WWW-Authenticate", `Basic realm="SAP NetWeaver Application Server"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	caller, err := btpingotest.NewHandlerCaller(rejectAll,
+		btpingotest.WithDestinationName("HF_S4"),
+		btpingotest.WithLogonBreaker(btpingo.NewLogonBreaker()))
+	then.AssertThat(t, err, is.Nil())
+	t.Cleanup(caller.Close)
+	r := newRouterFor(caller)
+
+	first := httptest.NewRecorder()
+	r.ServeHTTP(first, httptest.NewRequest(http.MethodGet, "/adt-discovery", nil))
+	then.AssertThat(t, first.Code, is.EqualTo(http.StatusBadGateway))
+
+	for range 3 {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/adt-discovery", nil))
+		then.AssertThat(t, rec.Code, is.EqualTo(http.StatusServiceUnavailable))
+		var env btpingo.ErrorEnvelope
+		then.AssertThat(t, json.Unmarshal(rec.Body.Bytes(), &env), is.Nil())
+		then.AssertThat(t, env.Error.Code, is.EqualTo(btpingo.CodeSAPLogonRejected))
+	}
+	then.AssertThat(t, hits.Load(), is.EqualTo(int32(1)))
+}
+
+// Test_Probe pins the readiness probe cmd/server wires into /readyz:
+// same destination and path as the handler, nil only on a 2xx.
+func Test_Probe(t *testing.T) {
+	ok := func(status int) *http.Response {
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(""))}
+	}
+	t.Run("2xx is ready", func(t *testing.T) {
+		fake := &fakeCaller{resp: ok(http.StatusOK)}
+		then.AssertThat(t, adtdiscovery.Probe(fake)(t.Context()), is.Nil())
+		then.AssertThat(t, fake.gotDest, is.EqualTo("HF_S4"))
+		then.AssertThat(t, fake.gotMethod, is.EqualTo(http.MethodGet))
+		then.AssertThat(t, fake.gotPath, is.EqualTo("/sap/bc/adt/discovery"))
+	})
+	t.Run("non-2xx is not ready", func(t *testing.T) {
+		fake := &fakeCaller{resp: ok(http.StatusUnauthorized)}
+		then.AssertThat(t, adtdiscovery.Probe(fake)(t.Context()), is.Not(is.Nil()))
+	})
+	t.Run("call error is not ready", func(t *testing.T) {
+		fake := &fakeCaller{err: btpingo.ErrDestinationNotFound}
+		err := adtdiscovery.Probe(fake)(t.Context())
+		then.AssertThat(t, errors.Is(err, btpingo.ErrDestinationNotFound), is.True())
+	})
 }

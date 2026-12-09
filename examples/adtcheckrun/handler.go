@@ -135,6 +135,15 @@ func Handler(svc btpingo.OnPremMutator) gin.HandlerFunc {
 			bytes.NewReader(body),
 		)
 		if err != nil {
+			if kind, detail := btpingo.ClassifyOnPremError(err); kind == btpingo.OnPremFailureLogonRejected {
+				// The logon breaker refused the call: SAP rejected the
+				// destination user's logon and nothing was sent. 503 with
+				// its own code, because the remedy is an operator fixing
+				// the destination, not a client retry.
+				ginpingo.AbortError(c, http.StatusServiceUnavailable, btpingo.CodeSAPLogonRejected,
+					detail, err)
+				return
+			}
 			ginpingo.AbortError(c, http.StatusBadGateway, btpingo.CodeUpstreamUnreachable,
 				"on-premise call failed", err)
 			return

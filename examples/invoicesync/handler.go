@@ -96,6 +96,15 @@ func Handler(svc btpingo.OnPremCaller) gin.HandlerFunc {
 			bytes.NewReader(body),
 		)
 		if err != nil {
+			if kind, detail := btpingo.ClassifyOnPremError(err); kind == btpingo.OnPremFailureLogonRejected {
+				// The logon breaker refused the call: SAP rejected the
+				// destination user's logon and nothing was sent. 503 with
+				// its own code, because the remedy is an operator fixing
+				// the destination, not a client retry.
+				ginpingo.AbortError(c, http.StatusServiceUnavailable, btpingo.CodeSAPLogonRejected,
+					detail, err)
+				return
+			}
 			// Upstream (SAP / Cloud Connector) failures are logged with
 			// full detail on the server side; the client just sees a
 			// stable "upstream_unreachable" code and can retry on that.
