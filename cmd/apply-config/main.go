@@ -6,6 +6,11 @@
 //	go run ./cmd/apply-config             # apply to tree
 //	go run ./cmd/apply-config --check     # exit 1 if tree drifts from config
 //
+// By default the run also drops the template's two demo routes and the
+// packages behind them (examples/adtdiscovery, examples/adtcheckrun);
+// pass --keep-demos to keep them. The template repository itself keeps
+// its demos, so run it there with --keep-demos.
+//
 // Idempotent: re-running with an unchanged config.yml is a no-op.
 //
 // The tool deliberately has zero dependencies on this module's
@@ -24,6 +29,7 @@ func main() {
 		cfgPath = flag.String("config", "config.yml", "path to config.yml")
 		root    = flag.String("root", ".", "repo root to rewrite files in")
 		dryRun  = flag.Bool("dry-run", false, "print planned changes without writing")
+		keep    = flag.Bool("keep-demos", false, "keep the template's demo routes and the packages they use (default: drop them)")
 		check   = flag.Bool("check", false, "exit 1 if any rewriter would change the tree (implies --dry-run)")
 	)
 	flag.Parse()
@@ -36,6 +42,8 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+
+	cfg.KeepDemos = *keep
 
 	result, err := Run(*root, cfg, *dryRun)
 	if err != nil {

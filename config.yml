@@ -10,7 +10,8 @@
 # `apply-config` rewrites: go.mod, every Go import path, manifest.yml
 # service bindings, xs-security.json xsappname, vars.example.yml,
 # web/package.json name field, .github/workflows/deploy.yml env block,
-# and the DEFAULT_APP literal in scripts/smoke-btp.py.
+# and the DEFAULT_APP literal in scripts/smoke-btp.py. It also drops the
+# demo routes and the packages behind them (--keep-demos keeps them).
 #
 # The BTP destination and the SAP client are NOT here: they are runtime
 # configuration (SAP_DESTINATION, SAP_CLIENT), set per deployment in

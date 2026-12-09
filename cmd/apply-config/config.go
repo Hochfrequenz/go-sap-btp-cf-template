@@ -19,6 +19,10 @@ type Config struct {
 	App      AppConfig      `yaml:"app"`
 	Services ServicesConfig `yaml:"services"`
 	CF       CFConfig       `yaml:"cf"`
+
+	// KeepDemos is set from --keep-demos, not from config.yml: by default
+	// a run drops the template's demo routes and packages (see demos.go).
+	KeepDemos bool `yaml:"-"`
 }
 
 // AppConfig identifies the CF backend app and the Go module it lives in.

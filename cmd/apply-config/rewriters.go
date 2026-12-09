@@ -36,6 +36,8 @@ type Result struct {
 type RewriterResult struct {
 	Name, Path    string
 	Before, After []byte
+	// Removed marks a file the run deletes: After is ignored.
+	Removed bool
 }
 
 // pending is a file's plan entry: an absolute path plus the computed
@@ -49,7 +51,7 @@ type pending struct {
 // HasChanges returns true if any rewriter produced a non-empty diff.
 func (r *Result) HasChanges() bool {
 	for _, rr := range r.Rewriters {
-		if !bytes.Equal(rr.Before, rr.After) {
+		if rr.Removed || !bytes.Equal(rr.Before, rr.After) {
 			return true
 		}
 	}
@@ -67,6 +69,11 @@ func (r *Result) Report() string {
 	}
 	changed := 0
 	for _, rr := range r.Rewriters {
+		if rr.Removed {
+			changed++
+			fmt.Fprintf(&b, "[del ] %s: %s\n", rr.Name, rr.Path)
+			continue
+		}
 		if bytes.Equal(rr.Before, rr.After) {
 			fmt.Fprintf(&b, "[  ok] %s: %s (no change)\n", rr.Name, rr.Path)
 			continue
@@ -142,18 +149,43 @@ func Run(root string, cfg *Config, dryRun bool) (*Result, error) {
 		overrides[p.absPath] = p.result.After
 	}
 
+	// Drop the demo routes and packages unless the operator asked to keep
+	// them (--keep-demos). Planned like every other walker: nothing is
+	// written or deleted until Phase 2.
+	if !cfg.KeepDemos {
+		dropPlan, err := planDropDemos(root, overrides)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range dropPlan {
+			plan = append(plan, p)
+			res.Rewriters = append(res.Rewriters, p.result)
+		}
+	}
+
 	// --- Phase 2: write. Only reached if every Transform in Phase 1
 	// succeeded, so a half-applied tree is impossible. ---
 	if dryRun {
 		return res, nil
 	}
+	removed := false
 	for _, p := range plan {
+		if p.result.Removed {
+			if err := os.Remove(p.absPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return nil, fmt.Errorf("%s: remove %s: %w", p.result.Name, p.absPath, err)
+			}
+			removed = true
+			continue
+		}
 		if bytes.Equal(p.result.Before, p.result.After) {
 			continue
 		}
 		if err := os.WriteFile(p.absPath, p.result.After, 0644); err != nil {
 			return nil, fmt.Errorf("%s: write %s: %w", p.result.Name, p.absPath, err)
 		}
+	}
+	if removed {
+		pruneEmptyDemoDirs(root)
 	}
 	return res, nil
 }

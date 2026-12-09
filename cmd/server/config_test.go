@@ -11,6 +11,10 @@ import (
 	"github.com/hochfrequenz/btpingo"
 )
 
+// testDestination is an arbitrary destination name; the router takes it as a
+// parameter (SAP_DESTINATION in production).
+const testDestination = "SAPTEST"
+
 // env turns a map into the getenv LoadConfig takes, so no test touches
 // the process environment.
 func env(m map[string]string) func(string) string {

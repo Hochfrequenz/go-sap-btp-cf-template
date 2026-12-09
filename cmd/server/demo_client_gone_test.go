@@ -58,10 +58,6 @@ func claimsMW(c *gin.Context) {
 	c.Next()
 }
 
-// testDestination is an arbitrary destination name; the router takes it as a
-// parameter (SAP_DESTINATION in production).
-const testDestination = "SAPTEST"
-
 const discoveryXML = `<?xml version="1.0" encoding="utf-8"?>
 <app:service xmlns:app="http://www.w3.org/2007/app" xmlns:atom="http://www.w3.org/2005/Atom">
   <app:workspace><atom:title>Core</atom:title></app:workspace>
