@@ -190,8 +190,11 @@ func Test_ClientGone_BrokenPipeDuringHumaWrite(t *testing.T) {
 	w := brokenWriter{httptest.NewRecorder(), &writes}
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/adt-discovery", nil))
 
-	// The writes really failed; otherwise the assertions below pass vacuously.
-	then.AssertThat(t, writes > 0, is.True())
+	// huma wrote the body (failed), then tried its "error marshaling
+	// response" fallback (failed again): two attempts mean the failing-write
+	// branch ran. A single attempt would mean the write succeeded and the
+	// assertions below pass vacuously.
+	then.AssertThat(t, writes, is.EqualTo(2))
 	out := logs.String()
 	then.AssertThat(t, strings.Contains(out, "level=ERROR"), is.False())
 	then.AssertThat(t, strings.Contains(out, "panic"), is.False())
