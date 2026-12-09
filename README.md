@@ -140,8 +140,8 @@ library-intent surface is documented at [pkg.go.dev/github.com/hochfrequenz/btpi
 
 ## Using this repo as a template
 
-All per-deployment string values (app name, Go module path, CF subaccount coordinates, service instance names, **OpenAPI title**, **example-handler destination name**) live in a single [`config.yml`](config.yml) at the repo root.
-`cmd/apply-config` is a small Go tool that reads that file, type-checks every field, and rewrites the rest of the tree from it - `go.mod`, every Go import, `manifest.yml`, `xs-security.json`, `vars.example.yml`, `web/package.json`, `.github/workflows/deploy.yml`, the `DEFAULT_APP` literal in `scripts/smoke-btp.py`, the `huma.DefaultConfig(...)` title in `cmd/server/main.go`, and the destination-name literal across `examples/**/*.go`.
+All per-deployment string values (app name, Go module path, CF subaccount coordinates, service instance names, **OpenAPI title**) live in a single [`config.yml`](config.yml) at the repo root.
+`cmd/apply-config` is a small Go tool that reads that file, type-checks every field, and rewrites the rest of the tree from it - `go.mod`, every Go import, `manifest.yml`, `xs-security.json`, `vars.example.yml`, `web/package.json`, `.github/workflows/deploy.yml`, the `DEFAULT_APP` literal in `scripts/smoke-btp.py`, the `huma.DefaultConfig(...)` title in `cmd/server/main.go`.
 
 > **Using AI assistance to navigate this template?** Start with [`CLAUDE.md`](CLAUDE.md) at the repo root - rules + pointers an AI assistant reads on every prompt to stay on-rails (handler placement, forbidden patterns, where things live). The README stays the human-facing reference; `CLAUDE.md` is its AI-facing companion.
 
@@ -166,12 +166,13 @@ You'll find the Hochfrequenz company and account name a few times in the docs.
 `apply-config` does not touch company-specific values that are upstream attribution, per-fork ownership, or Hochfreqenz-flavoured prose - those are intentional and a fork-author should review (and likely replace) them deliberately.
 The list below is what survives `apply-config` on a freshly-forked tree, with the `rg` command to locate each:
 
-| Item                     | Where                               | How to find                                                           | Why not rewritten                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| ------------------------ | ----------------------------------- | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| README prose             | `README.md`                         | reading                                                               | HF-flavoured by intent; documents the running deploy. Strip or replace as your fork sees fit.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| Walkthrough              | `docs/btp-deploy-walkthrough.de.md` | reading                                                               | German + chronological deploy diary; Hochfrequenz-specific by design.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `LICENSE` copyright line | `LICENSE`                           | `rg Hochfrequenz LICENSE`                                             | Upstream attribution; usually keep + add your own copyright above.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| Demo routes              | `cmd/server/main.go`                | `rg '^\s*(adtdiscovery\|adtcheckrun)\.Register\(' cmd/server/main.go` | The two demo `Register` calls go live once `examples.destination_name` points at your destination; remove them if you don't want the routes. If you remove them, also remove the `GET /api/adt-discovery` and `POST /api/adt-checkrun` entries from the allow-list in `cmd/server/router_test.go` (or `Test_RouterAllowList` fails), and remove this row plus its matching `PATTERNS` entry in `template-guards.yml` (or the gate stays red with zero hits). `newReadiness` in the same file probes SAP through `adtdiscovery.Probe`: replace it with a probe of your own backend before you delete the example. |
+| Item                                     | Where                               | How to find                                                           | Why not rewritten                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ---------------------------------------- | ----------------------------------- | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| README prose                             | `README.md`                         | reading                                                               | HF-flavoured by intent; documents the running deploy. Strip or replace as your fork sees fit.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Walkthrough                              | `docs/btp-deploy-walkthrough.de.md` | reading                                                               | German + chronological deploy diary; Hochfrequenz-specific by design.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `LICENSE` copyright line                 | `LICENSE`                           | `rg Hochfrequenz LICENSE`                                             | Upstream attribution; usually keep + add your own copyright above.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Demo routes                              | `cmd/server/main.go`                | `rg '^\s*(adtdiscovery\|adtcheckrun)\.Register\(' cmd/server/main.go` | The two demo `Register` calls go live once `SAP_DESTINATION` names your destination; remove them if you don't want the routes. If you remove them, also remove the `GET /api/adt-discovery` and `POST /api/adt-checkrun` entries from the allow-list in `cmd/server/router_test.go` (or `Test_RouterAllowList` fails), and remove this row plus its matching `PATTERNS` entry in `template-guards.yml` (or the gate stays red with zero hits). `newReadiness` in the same file probes SAP through `adtdiscovery.Probe`: replace it with a probe of your own backend before you delete the example. |
+| `SAP_DESTINATION` in the deploy workflow | `.github/workflows/deploy.yml`      | `rg '^  SAP_DESTINATION: ' .github/workflows/deploy.yml`              | Runtime configuration, not a rewritten literal: the workflow's `env:` block carries the repo's own destination (`HF_S4`) and an empty `SAP_CLIENT`. Set both for your landscape; the deploy fails before `cf auth` on an empty destination or a malformed client.                                                                                                                                                                                                                                                                                                                                  |
 
 `.github/workflows/template-guards.yml` runs each documented `rg` pattern against the upstream tree on every PR - if a row's pattern stops matching anything on this repo, the gate fails. That surfaces bit-rot (item removed without doc update) before the list quietly goes stale; forks that strip an item legitimately can drop the row from the table or relax the gate.
 
@@ -259,7 +260,7 @@ type Request struct {
     // ... more fields with validation tags
 }
 
-func Handler(svc btpingo.OnPremCaller) gin.HandlerFunc {
+func Handler(svc btpingo.OnPremCaller, destination string) gin.HandlerFunc { // destination: SAP_DESTINATION
     return func(c *gin.Context) {
         var req Request
         if err := c.ShouldBindJSON(&req); err != nil {            // step 2: validate
@@ -272,7 +273,7 @@ func Handler(svc btpingo.OnPremCaller) gin.HandlerFunc {
 
         body, _ := json.Marshal(toABAPPayload(req))
         resp, err := svc.CallOnPremise(                            // step 4: one call, full chain
-            c.Request.Context(), "HF_S4", http.MethodPost,
+            c.Request.Context(), destination, http.MethodPost,
             "/sap/bc/rest/zmy_invoice_sync",
             http.Header{"Content-Type": {"application/json"}},
             bytes.NewReader(body),
@@ -483,7 +484,7 @@ The Service runs it for you via a second method:
 
 ```go
 resp, err := svc.CallOnPremiseMutating(                   // not CallOnPremise
-    c.Request.Context(), "HF_S4", http.MethodPost,
+    c.Request.Context(), destination, http.MethodPost,
     "/sap/bc/adt/checkruns",
     http.Header{
         "Content-Type": {"application/vnd.sap.adt.checkobjects+xml"},
@@ -574,20 +575,31 @@ It is `btpingo.NewReadiness`, mounted on the root router for `GET` and `HEAD`, o
 
 Keep Cloud Foundry's health check off `/readyz` (the manifest leaves it on the default port check). A health check that depends on SAP turns a Cloud Connector outage into app restarts, and with a wrong password each restart costs failed logons.
 
+### Runtime configuration: `SAP_DESTINATION` and `SAP_CLIENT`
+
+Two environment variables decide which SAP system a deployment talks to. `cmd/server`'s `LoadConfig(getenv)` validates them at startup and reports every problem in one message (the app refuses to start, so a wrong value is a crash at `cf push`, not a wrong answer later).
+
+| Variable          | Required | Meaning                                                                                                                                      |
+| ----------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SAP_DESTINATION` | yes      | the BTP Destination's name (case-sensitive, no surrounding whitespace); handed to every handler, so no handler carries a destination literal |
+| `SAP_CLIENT`      | no       | exactly three digits, quoted so `010` keeps its zero; sent as `sap-client` on every on-prem call. Empty or unset: nothing is sent            |
+
+Both are set per app: `manifest.yml` reads them from `((sap-destination))` and `((sap-client))`, and the values come from `vars.yml` (copy `vars.example.yml`) or, in CI, from the `env:` block of `.github/workflows/deploy.yml`. They are plain values, not secrets. `apply-config` does not write them: they are runtime configuration, not part of the fork's identity.
+
+**When to set `SAP_CLIENT`.** Leave it empty when the destination's user lives in the client the SAP system uses by default; the behaviour is then exactly what it was before the variable existed. Set it when one system hosts several clients and the technical user does not live in the default one, or when the system has no default client. Without it the ICF node's own logon data or the system's `login/system_client` decides, which differs from system to system. A wrong client either answers 401 (the user does not exist there, indistinguishable from a wrong password) or 200 with data from the wrong client, which is why a deployment that depends on a specific client should set it and have the backend report the client it ran in.
+
 ### Pin the SAP client: `WithSAPClient`
 
-An ICF node logs the user on in the client named by the `sap-client` query parameter. Without it, the ICF service's logon data or the system's `login/system_client` decides, which differs between systems.
-A wrong client either answers 401 (the user does not exist there, indistinguishable from a wrong password) or 200 with data from the wrong client.
-The examples send no `sap-client`. If your destination user lives in a specific client, set it once per destination, not in path constants:
+`cmd/server` applies `SAP_CLIENT` with `btpingo.WithSAPClient` when it is set (see `serviceOptions` in `cmd/server/main.go`), once per destination, never in path constants:
 
 ```go
 svc, err := btpingo.NewService(env,
-    btpingo.WithSAPClient("<your-destination>", "123"), // your client, three digits; sent on every call to that destination, CSRF fetch included
+    btpingo.WithSAPClient(cfg.Destination, cfg.SAPClient), // sent on every call to that destination, CSRF fetch included
     // …
 )
 ```
 
-With `WithSAPClient`, a path or `WithCSRFFetchPath` that already carries `sap-client` is an error (`btpingo.ErrSAPClientConflict`), so there is only one place the client comes from.
+With `WithSAPClient`, a path or `WithCSRFFetchPath` that already carries `sap-client` is an error (`btpingo.ErrSAPClientConflict`), so there is only one place the client comes from. The Destination service's own `sap-client` property is not read by `btpingo`.
 
 ---
 
@@ -639,16 +651,16 @@ A huma-style handler looks like this.
 type DiscoveryInput struct{}                      // GET, no input
 type DiscoveryOutput struct{ Body Response }      // huma reads `Body` for the JSON payload
 
-func Register(api huma.API, svc btpingo.OnPremCaller) {
+func Register(api huma.API, svc btpingo.OnPremCaller, destination string) {
     huma.Register(api, huma.Operation{
         OperationID: "adt-discovery",
         Method:      http.MethodGet,
         Path:        "/adt-discovery",
         Summary:     "List ADT workspaces and collections",
-    }, Handler(svc))
+    }, Handler(svc, destination))
 }
 
-func Handler(svc btpingo.OnPremCaller) func(context.Context, *DiscoveryInput) (*DiscoveryOutput, error) {
+func Handler(svc btpingo.OnPremCaller, destination string) func(context.Context, *DiscoveryInput) (*DiscoveryOutput, error) {
     return func(ctx context.Context, _ *DiscoveryInput) (*DiscoveryOutput, error) {
         // … call svc.CallOnPremise, parse, translate …
         return &DiscoveryOutput{Body: toResponse(svcDoc)}, nil
@@ -727,7 +739,7 @@ func Test_Handler_MarshalsRequestIntoABAPShape(t *testing.T) {
     r.ServeHTTP(w, req)
 
     // Assert what the handler did with SAP.
-    then.AssertThat(t, fake.gotDest,   is.EqualTo("HF_S4"))
+    then.AssertThat(t, fake.gotDest,   is.EqualTo(testDestination))
     then.AssertThat(t, fake.gotPath,   is.EqualTo("/sap/bc/rest/zmy_invoice_sync"))
     // Decode fake.gotBody into your expected ABAP-side struct and assert field by field.
 }
@@ -968,15 +980,15 @@ The `/api/*` routes this MWE ships with do **not** enforce the `User` scope — 
 
 BTP cockpit → subaccount → Connectivity → **Destinations** → New Destination:
 
-| Field                                | Value                                                                                                                                        |
-| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Name**                             | `HfSap` (the destination name your handlers hard-code — e.g. `adtdiscovery` and `adtcheckrun` reference `HF_S4` — plus anything a fork adds) |
-| **Type**                             | `HTTP`                                                                                                                                       |
-| **URL**                              | `http://<virtual-host>:<virtual-port>`, no path (e.g. `http://hfsap.cc:8000`); keep `http://`, see below                                     |
-| **Proxy Type**                       | `OnPremise`                                                                                                                                  |
-| **Authentication**                   | `BasicAuthentication` (or `NoAuthentication` for a smoke-test endpoint)                                                                      |
-| **User / Password**                  | the SAP account on the on-prem system                                                                                                        |
-| **Additional Properties** (optional) | `CloudConnectorLocationId` = the target connector's location ID, only if it has a non-empty one; see below                                   |
+| Field                                | Value                                                                                                      |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| **Name**                             | `HfSap` (any name; it must equal `SAP_DESTINATION`, see below)                                             |
+| **Type**                             | `HTTP`                                                                                                     |
+| **URL**                              | `http://<virtual-host>:<virtual-port>`, no path (e.g. `http://hfsap.cc:8000`); keep `http://`, see below   |
+| **Proxy Type**                       | `OnPremise`                                                                                                |
+| **Authentication**                   | `BasicAuthentication` (or `NoAuthentication` for a smoke-test endpoint)                                    |
+| **User / Password**                  | the SAP account on the on-prem system                                                                      |
+| **Additional Properties** (optional) | `CloudConnectorLocationId` = the target connector's location ID, only if it has a non-empty one; see below |
 
 **Keep `http://` in the URL**, even if the Cloud Connector talks HTTPS to the backend. TLS of that last hop is the **Protocol** of the system mapping in the Cloud Connector, not of this URL. Observed downstream: an `https://` URL made the call fail with a TLS or proxy error that did not point at the URL. The exact mechanism (presumably a CONNECT tunnel through the Connectivity proxy) was not confirmed, so treat the rule, not the explanation, as the finding.
 
@@ -984,7 +996,9 @@ BTP cockpit → subaccount → Connectivity → **Destinations** → New Destina
 
 **Check Connection** in the cockpit may fail although the destination is correct: downstream it probed `/`, and the Cloud Connector resource exposed only the service's sub-path. Use the smoke test in section 6 instead.
 
-Once this exists (and a handler that references it by name is wired in `buildRouter` — `adtdiscovery` / `adtcheckrun` reference `HF_S4`), calls through that handler will work. Until the destination exists, the handler returns a typed `upstream_unreachable` 502 envelope.
+**The destination's name is runtime configuration**: the app reads it from `SAP_DESTINATION` (set in `manifest.yml` via `((sap-destination))`, `vars.yml` and the deploy workflow) and passes it to every handler, so the name here and the variable must be equal, case-sensitive. The repo's own deployment uses `HF_S4`.
+
+Once this exists and `SAP_DESTINATION` names it, calls through the handlers will work. Until the destination exists, the handler returns a typed `upstream_unreachable` 502 envelope.
 
 </details>
 
@@ -1287,7 +1301,7 @@ This was run once with golangci-lint 2.13.2 on 2026-12-09 (CI pins another 2.x v
 
 ## Local development
 
-**The server refuses to start without `VCAP_APPLICATION` and `VCAP_SERVICES`.**
+**The server refuses to start without `VCAP_APPLICATION`, `VCAP_SERVICES` and `SAP_DESTINATION`.**
 That is deliberate: there is no meaningful "just run it" mode for a BTP-integrated app, and the alternative (stubbing each service) leads to code paths that only ever run on a developer laptop.
 
 The recommended feedback loop is the unit test suite:
@@ -1316,6 +1330,7 @@ export VCAP_SERVICES='{
     "clientid":"c","clientsecret":"cs","url":"https://your-stub",
     "onpremise_proxy_host":"127.0.0.1","onpremise_proxy_port":"20003"}}]
 }'
+export SAP_DESTINATION='my-sap-destination'   # required; SAP_CLIENT is optional
 go run ./cmd/server
 ```
 

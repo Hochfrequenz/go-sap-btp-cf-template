@@ -90,8 +90,8 @@ const codeUpstreamTimeout btpingo.ErrorCode = "upstream_timeout"
 // Register attaches POST /adt-checkrun to the JWT-guarded api group.
 // The destination name and SAP path are closed over in the handler
 // — this is a constrained-proxy route, not a transparent one.
-func Register(api *gin.RouterGroup, svc btpingo.OnPremMutator) {
-	api.POST("/adt-checkrun", Handler(svc))
+func Register(api *gin.RouterGroup, svc btpingo.OnPremMutator, destination string) {
+	api.POST("/adt-checkrun", Handler(svc, destination))
 }
 
 // Handler runs the POST demo. Flow:
@@ -101,17 +101,11 @@ func Register(api *gin.RouterGroup, svc btpingo.OnPremMutator) {
 //  3. Call svc.CallOnPremiseMutating — which runs the CSRF dance.
 //  4. Read the SAP XML response and decode into CheckRunReports.
 //  5. Translate to the JSON-shaped Response and return.
-func Handler(svc btpingo.OnPremMutator) gin.HandlerFunc {
-	// FORK: "HF_S4" is the name of Hochfrequenz's on-prem destination.
-	// apply-config rewrites this literal across examples/**/*.go via
-	// `examples.destination_name` in config.yml — change config.yml,
-	// re-run apply-config, this constant updates with everything else.
+func Handler(svc btpingo.OnPremMutator, destination string) gin.HandlerFunc {
 	// The SAP path /sap/bc/adt/checkruns is standard across any
-	// ADT-enabled S/4 system and rarely needs changing.
-	const (
-		destinationName = "HF_S4"
-		sapPath         = "/sap/bc/adt/checkruns"
-	)
+	// ADT-enabled S/4 system and rarely needs changing. The destination
+	// name comes from SAP_DESTINATION, not from a constant here.
+	const sapPath = "/sap/bc/adt/checkruns"
 
 	return func(c *gin.Context) {
 		var req Request
@@ -134,7 +128,7 @@ func Handler(svc btpingo.OnPremMutator) gin.HandlerFunc {
 
 		resp, err := svc.CallOnPremiseMutating(
 			c.Request.Context(),
-			destinationName,
+			destination,
 			http.MethodPost,
 			sapPath,
 			headers,

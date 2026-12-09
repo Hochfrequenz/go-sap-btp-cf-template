@@ -27,6 +27,10 @@ import (
 	"github.com/hochfrequenz/go-sap-btp-cf-template/examples/adtdiscovery"
 )
 
+// testDestination is an arbitrary destination name: handlers take it as a
+// parameter (SAP_DESTINATION in production), so no test depends on a real one.
+const testDestination = "SAPTEST"
+
 // TestMain installs the humapingo error envelope once for this test
 // binary, as cmd/server's buildRouter does in production: huma's error
 // constructors are process-global and must be set before the first
@@ -60,7 +64,7 @@ func newRouter(fake *fakeCaller) *gin.Engine {
 	api := r.Group("")
 	hapi := humagin.NewWithGroup(r, api,
 		huma.DefaultConfig("test", "0.0.0"))
-	adtdiscovery.Register(hapi, fake)
+	adtdiscovery.Register(hapi, fake, testDestination)
 	return r
 }
 
@@ -143,7 +147,7 @@ func Test_Handler_CallsCorrectSAPPath(t *testing.T) {
 	r.ServeHTTP(w, req)
 
 	then.AssertThat(t, w.Code, is.EqualTo(http.StatusOK))
-	then.AssertThat(t, fake.gotDest, is.EqualTo("HF_S4"))
+	then.AssertThat(t, fake.gotDest, is.EqualTo(testDestination))
 	then.AssertThat(t, fake.gotMethod, is.EqualTo(http.MethodGet))
 	then.AssertThat(t, fake.gotPath, is.EqualTo("/sap/bc/adt/discovery"))
 }
@@ -283,7 +287,7 @@ func Test_Register_AppearsInOpenAPISpec(t *testing.T) {
 func newRouterFor(caller btpingo.OnPremCaller) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	adtdiscovery.Register(humagin.NewWithGroup(r, r.Group(""), huma.DefaultConfig("test", "0.0.0")), caller)
+	adtdiscovery.Register(humagin.NewWithGroup(r, r.Group(""), huma.DefaultConfig("test", "0.0.0")), caller, testDestination)
 	return r
 }
 
@@ -314,9 +318,8 @@ func Test_Handler_ViaHandlerCaller(t *testing.T) {
 	t.Run("401 is retried once and the typed JSON comes out", func(t *testing.T) {
 		var hits int
 		var gotAccept string
-		// "HF_S4" is rewritten by apply-config like the handler's literal.
 		caller, err := btpingotest.NewHandlerCaller(sapDiscoveryServer(&hits, &gotAccept),
-			btpingotest.WithDestinationName("HF_S4"))
+			btpingotest.WithDestinationName(testDestination))
 		then.AssertThat(t, err, is.Nil())
 		t.Cleanup(caller.Close)
 
@@ -334,7 +337,7 @@ func Test_Handler_ViaHandlerCaller(t *testing.T) {
 	t.Run("a response over the size limit is a 502", func(t *testing.T) {
 		hits, gotAccept := 1, "" // start at 1 so the fake SAP answers 200 immediately (no 401 first)
 		caller, err := btpingotest.NewHandlerCaller(sapDiscoveryServer(&hits, &gotAccept),
-			btpingotest.WithDestinationName("HF_S4"),
+			btpingotest.WithDestinationName(testDestination),
 			btpingotest.WithResponseSizeLimit(64))
 		then.AssertThat(t, err, is.Nil())
 		t.Cleanup(caller.Close)
@@ -368,7 +371,7 @@ func Test_Router_WithMockXSUAA(t *testing.T) {
 
 	hits, gotAccept := 1, "" // start at 1 so the fake SAP answers 200 immediately (no 401 first)
 	caller, err := btpingotest.NewHandlerCaller(sapDiscoveryServer(&hits, &gotAccept),
-		btpingotest.WithDestinationName("HF_S4"))
+		btpingotest.WithDestinationName(testDestination))
 	then.AssertThat(t, err, is.Nil())
 	t.Cleanup(caller.Close)
 
@@ -376,7 +379,7 @@ func Test_Router_WithMockXSUAA(t *testing.T) {
 	r := gin.New()
 	api := r.Group("/api")
 	api.Use(ginpingo.JWT(validator))
-	adtdiscovery.Register(humagin.NewWithGroup(r, api, huma.DefaultConfig("test", "0.0.0")), caller)
+	adtdiscovery.Register(humagin.NewWithGroup(r, api, huma.DefaultConfig("test", "0.0.0")), caller, testDestination)
 
 	noToken := httptest.NewRecorder()
 	r.ServeHTTP(noToken, httptest.NewRequest(http.MethodGet, "/api/adt-discovery", nil))
@@ -401,7 +404,7 @@ func Test_Handler_ErrorCarriesRequestID(t *testing.T) {
 	r := gin.New()
 	r.Use(ginpingo.RequestID())
 	adtdiscovery.Register(humagin.NewWithGroup(r, r.Group(""), huma.DefaultConfig("test", "0.0.0")),
-		&fakeCaller{err: errors.New("boom")})
+		&fakeCaller{err: errors.New("boom")}, testDestination)
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/adt-discovery", nil))
@@ -430,7 +433,7 @@ func Test_Handler_LogonBreakerAnswers503(t *testing.T) {
 		w.WriteHeader(http.StatusUnauthorized)
 	})
 	caller, err := btpingotest.NewHandlerCaller(rejectAll,
-		btpingotest.WithDestinationName("HF_S4"),
+		btpingotest.WithDestinationName(testDestination),
 		btpingotest.WithLogonBreaker(btpingo.NewLogonBreaker()))
 	then.AssertThat(t, err, is.Nil())
 	t.Cleanup(caller.Close)
@@ -459,18 +462,18 @@ func Test_Probe(t *testing.T) {
 	}
 	t.Run("2xx is ready", func(t *testing.T) {
 		fake := &fakeCaller{resp: ok(http.StatusOK)}
-		then.AssertThat(t, adtdiscovery.Probe(fake)(t.Context()), is.Nil())
-		then.AssertThat(t, fake.gotDest, is.EqualTo("HF_S4"))
+		then.AssertThat(t, adtdiscovery.Probe(fake, testDestination)(t.Context()), is.Nil())
+		then.AssertThat(t, fake.gotDest, is.EqualTo(testDestination))
 		then.AssertThat(t, fake.gotMethod, is.EqualTo(http.MethodGet))
 		then.AssertThat(t, fake.gotPath, is.EqualTo("/sap/bc/adt/discovery"))
 	})
 	t.Run("non-2xx is not ready", func(t *testing.T) {
 		fake := &fakeCaller{resp: ok(http.StatusUnauthorized)}
-		then.AssertThat(t, adtdiscovery.Probe(fake)(t.Context()), is.Not(is.Nil()))
+		then.AssertThat(t, adtdiscovery.Probe(fake, testDestination)(t.Context()), is.Not(is.Nil()))
 	})
 	t.Run("call error is not ready", func(t *testing.T) {
 		fake := &fakeCaller{err: btpingo.ErrDestinationNotFound}
-		err := adtdiscovery.Probe(fake)(t.Context())
+		err := adtdiscovery.Probe(fake, testDestination)(t.Context())
 		then.AssertThat(t, errors.Is(err, btpingo.ErrDestinationNotFound), is.True())
 	})
 }

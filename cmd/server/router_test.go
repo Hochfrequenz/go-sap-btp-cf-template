@@ -57,7 +57,7 @@ func (stubReady) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 // the surprise #125 is about.
 func Test_RouterAllowList(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	r := buildRouter(func(c *gin.Context) { c.Next() }, fakeRouteCaller{}, fakeRouteMutator{}, stubReady{}, logger)
+	r := buildRouter(func(c *gin.Context) { c.Next() }, fakeRouteCaller{}, fakeRouteMutator{}, testDestination, stubReady{}, logger)
 
 	got := make(map[string]bool) // "METHOD /path" -> true
 	for _, ri := range r.Routes() {
@@ -125,7 +125,7 @@ func diff(a, b map[string]bool) []string {
 // in isolation.
 func Test_ServedOpenAPISpec_DeclaresAPIServer(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	r := buildRouter(func(c *gin.Context) { c.Next() }, fakeRouteCaller{}, fakeRouteMutator{}, stubReady{}, logger)
+	r := buildRouter(func(c *gin.Context) { c.Next() }, fakeRouteCaller{}, fakeRouteMutator{}, testDestination, stubReady{}, logger)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/openapi.json", nil)
 	rec := httptest.NewRecorder()
@@ -157,7 +157,7 @@ func Test_ServedOpenAPISpec_DeclaresAPIServer(t *testing.T) {
 // Test_HumapingoInstall_PrecedesRegistration checks the order.
 func Test_ServedOpenAPISpec_PublishesEnvelopeErrors(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	r := buildRouter(func(c *gin.Context) { c.Next() }, fakeRouteCaller{}, fakeRouteMutator{}, stubReady{}, logger)
+	r := buildRouter(func(c *gin.Context) { c.Next() }, fakeRouteCaller{}, fakeRouteMutator{}, testDestination, stubReady{}, logger)
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/openapi.json", nil))

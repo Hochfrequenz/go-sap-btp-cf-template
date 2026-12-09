@@ -22,6 +22,10 @@ import (
 	"github.com/hochfrequenz/go-sap-btp-cf-template/examples/invoicesync"
 )
 
+// testDestination is an arbitrary destination name: handlers take it as a
+// parameter (SAP_DESTINATION in production), so no test depends on a real one.
+const testDestination = "SAPTEST"
+
 // fakeOnPrem is the canonical handler-test double: a one-method fake
 // satisfying btpingo.OnPremCaller. It records the arguments the handler
 // passed (so the test can assert request shape) and returns a canned
@@ -65,7 +69,7 @@ func newRouter(fake *fakeOnPrem) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	r.Use(stubJWTClaims(jwt.MapClaims{"user_name": "test-user@example"}))
-	r.POST("/invoice-sync", invoicesync.Handler(fake))
+	r.POST("/invoice-sync", invoicesync.Handler(fake, testDestination))
 	return r
 }
 
@@ -98,7 +102,7 @@ func Test_Handler_MarshalsRequestIntoABAPShape(t *testing.T) {
 	then.AssertThat(t, w.Body.String(), is.EqualTo(`{"ok":true}`))
 
 	// And it should have asked the OnPremCaller for the expected shape.
-	then.AssertThat(t, fake.gotDest, is.EqualTo("HF_S4"))
+	then.AssertThat(t, fake.gotDest, is.EqualTo(testDestination))
 	then.AssertThat(t, fake.gotMethod, is.EqualTo(http.MethodPost))
 	then.AssertThat(t, fake.gotPath, is.EqualTo("/sap/bc/rest/zmy_invoice_sync"))
 
@@ -184,7 +188,7 @@ func Test_Register_AttachesPOSTRoute(t *testing.T) {
 			ContentLength: -1,
 		},
 	}
-	invoicesync.Register(api, fake)
+	invoicesync.Register(api, fake, testDestination)
 
 	body := `{"company_code":"1000","posting_date":"2026-04-23T00:00:00Z","amount_cents":1,"currency":"EUR"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/invoice-sync", strings.NewReader(body))

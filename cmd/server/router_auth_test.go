@@ -42,7 +42,7 @@ var publicRoutes = map[string]bool{
 func Test_RouterAllowList_AuthGated(t *testing.T) {
 	teapot := func(c *gin.Context) { c.AbortWithStatus(http.StatusTeapot) }
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	r := buildRouter(teapot, fakeRouteCaller{}, fakeRouteMutator{}, stubReady{}, logger)
+	r := buildRouter(teapot, fakeRouteCaller{}, fakeRouteMutator{}, testDestination, stubReady{}, logger)
 
 	for _, ri := range r.Routes() {
 		key := ri.Method + " " + ri.Path

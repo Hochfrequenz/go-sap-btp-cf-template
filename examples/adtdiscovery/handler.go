@@ -41,19 +41,14 @@ import (
 	"github.com/hochfrequenz/btpingo/humapingo"
 )
 
-// FORK: "HF_S4" is the name of Hochfrequenz's on-prem destination.
-// apply-config rewrites this literal across examples/**/*.go via
-// `examples.destination_name` in config.yml — change config.yml,
-// re-run apply-config, this constant updates with everything else.
 // The SAP path /sap/bc/adt/discovery is standard across any
-// ADT-enabled S/4 system and rarely needs changing.
+// ADT-enabled S/4 system and rarely needs changing. The destination
+// name is NOT a constant here: it comes from SAP_DESTINATION through
+// cmd/server's LoadConfig and is passed to Register, Handler and Probe.
 //
 // Package-level (not local to Handler) because Probe, the /readyz
-// probe cmd/server wires up, calls the same destination and path.
-const (
-	destinationName = "HF_S4"
-	sapPath         = "/sap/bc/adt/discovery"
-)
+// probe cmd/server wires up, calls the same path.
+const sapPath = "/sap/bc/adt/discovery"
 
 // codeUpstreamTimeout is this template's own code for an on-premise call
 // that ran into its deadline: SAP is slow, not down, and the client may
@@ -109,7 +104,7 @@ type DiscoveryOutput struct {
 // pattern. huma generates the OpenAPI operation, request/response
 // schemas, and the interactive docs entry from the function signature
 // alone.
-func Register(api huma.API, svc btpingo.OnPremCaller) {
+func Register(api huma.API, svc btpingo.OnPremCaller, destination string) {
 	huma.Register(api, huma.Operation{
 		OperationID: "adt-discovery",
 		Method:      http.MethodGet,
@@ -119,7 +114,7 @@ func Register(api huma.API, svc btpingo.OnPremCaller) {
 			"destination, parses the ATOM service document, and returns a " +
 			"compact typed JSON view of workspaces + their collections.",
 		Tags: []string{"adt"},
-	}, Handler(svc))
+	}, Handler(svc, destination))
 }
 
 // Handler calls the configured destination's /sap/bc/adt/discovery,
@@ -135,10 +130,10 @@ func Register(api huma.API, svc btpingo.OnPremCaller) {
 // Requires humapingo.Install() before the API is built (cmd/server's
 // buildRouter does it); without it huma's own errors, such as a 422
 // on a bad parameter, stay RFC 9457 problem+json without request_id.
-func Handler(svc btpingo.OnPremCaller) func(context.Context, *DiscoveryInput) (*DiscoveryOutput, error) {
+func Handler(svc btpingo.OnPremCaller, destination string) func(context.Context, *DiscoveryInput) (*DiscoveryOutput, error) {
 	return func(ctx context.Context, _ *DiscoveryInput) (*DiscoveryOutput, error) {
 		resp, err := svc.CallOnPremise(ctx,
-			destinationName, http.MethodGet, sapPath,
+			destination, http.MethodGet, sapPath,
 			http.Header{"Accept": []string{"application/atomsvc+xml"}}, nil)
 		if err != nil {
 			// Never put err's text into the response: it can carry
@@ -215,9 +210,9 @@ func Handler(svc btpingo.OnPremCaller) func(context.Context, *DiscoveryInput) (*
 // GET such as /system (see docs/abap-backend-playbook.md). The probe
 // goes through the same svc as the handlers, so with a logon breaker
 // installed it is counted and paused like any other call.
-func Probe(svc btpingo.OnPremCaller) func(context.Context) error {
+func Probe(svc btpingo.OnPremCaller, destination string) func(context.Context) error {
 	return func(ctx context.Context) error {
-		resp, err := svc.CallOnPremise(ctx, destinationName, http.MethodGet, sapPath,
+		resp, err := svc.CallOnPremise(ctx, destination, http.MethodGet, sapPath,
 			http.Header{"Accept": []string{"application/atomsvc+xml"}}, nil)
 		if err != nil {
 			return err

@@ -37,6 +37,15 @@ applications:
       # processes CF runs in the container. If you raise memory: for a
       # data-heavy fork, raise GOMEMLIMIT with it — see README.
       GOMEMLIMIT: 100MiB
+      # Which SAP system this deployment talks to: the BTP Destination's
+      # name. Required; the app refuses to start without it.
+      SAP_DESTINATION: ((sap-destination))
+      # The SAP client (Mandant), exactly three digits, sent as sap-client
+      # on every on-prem call. OPTIONAL: an empty value sends no sap-client
+      # and the system's default client decides. Set it when one system
+      # has several clients, or has no default client. README §"Pin the
+      # SAP client". Quoted in vars.yml so "010" keeps its zero.
+      SAP_CLIENT: ((sap-client))
     services:
       - go-xsuaa
       - go-dest

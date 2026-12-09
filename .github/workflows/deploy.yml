@@ -28,6 +28,14 @@ env:
   CF_SPACE: dev
   BACKEND_HOST: go-btp-mwe
   DOMAIN: cfapps.eu10.hana.ondemand.com
+  # Which SAP system this deployment talks to. A fork changes both
+  # (README §"Not rewritten - manual fork chores"). These are plain
+  # values, not secrets: nothing in them is sensitive.
+  SAP_DESTINATION: HF_S4
+  # The SAP client, exactly three digits, or empty. Empty sends no
+  # sap-client: the SAP system's default client decides, which is what
+  # this deployment did before the variable existed.
+  SAP_CLIENT: ""
 
 jobs:
   # Gate — tests, vet, lint, fmt all must pass green. The deploy job only
@@ -130,6 +138,26 @@ jobs:
           sudo install -m 0755 cf8 /usr/local/bin/cf
           cf --version
 
+      # Before cf auth: a wrong value fails here, not as a crash-looping
+      # app after cf push. Mirrors cmd/server's LoadConfig.
+      - name: Validate SAP_DESTINATION and SAP_CLIENT
+        run: |
+          # The destination goes into vars.yml inside double quotes, so it
+          # must be one token without whitespace, quotes, backslash or $.
+          case "$SAP_DESTINATION" in
+            "" | *[[:space:]\"\\$]*)
+              echo "::error::SAP_DESTINATION must be non-empty and contain no whitespace, quote, backslash or dollar sign."
+              exit 1
+              ;;
+          esac
+          case "$SAP_CLIENT" in
+            "" | [0-9][0-9][0-9]) ;;
+            *)
+              echo "::error::SAP_CLIENT must be empty or exactly three digits."
+              exit 1
+              ;;
+          esac
+
       - name: cf auth + target
         env:
           CF_USER: ${{ secrets.CF_USER }}
@@ -148,6 +176,8 @@ jobs:
           cat > vars.yml <<EOF
           backend-host: ${BACKEND_HOST}
           domain: ${DOMAIN}
+          sap-destination: "${SAP_DESTINATION}"
+          sap-client: "${SAP_CLIENT}"
           EOF
           cat vars.yml
 

@@ -61,7 +61,7 @@ func Test_Readyz_WiringWithLogonBreaker(t *testing.T) {
 		})
 		breaker := btpingo.NewLogonBreaker()
 		caller := newAnyDestCaller(t, sap, breaker)
-		r := buildRouter(rejectAuth, caller, fakeRouteMutator{}, newReadiness(caller, breaker), logger)
+		r := buildRouter(rejectAuth, caller, fakeRouteMutator{}, testDestination, newReadiness(caller, testDestination, breaker), logger)
 
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
@@ -82,8 +82,8 @@ func Test_Readyz_WiringWithLogonBreaker(t *testing.T) {
 		})
 		breaker := btpingo.NewLogonBreaker()
 		caller := newAnyDestCaller(t, sap, breaker)
-		ready := newReadiness(caller, breaker)
-		r := buildRouter(rejectAuth, caller, fakeRouteMutator{}, ready, logger)
+		ready := newReadiness(caller, testDestination, breaker)
+		r := buildRouter(rejectAuth, caller, fakeRouteMutator{}, testDestination, ready, logger)
 
 		for i := range 5 {
 			rec := httptest.NewRecorder()
@@ -113,8 +113,8 @@ func Test_Readyz_WiringWithLogonBreaker(t *testing.T) {
 		})
 		breaker := btpingo.NewLogonBreaker()
 		caller := newAnyDestCaller(t, sap, breaker)
-		r := buildRouter(func(c *gin.Context) { c.Next() }, caller, fakeRouteMutator{},
-			newReadiness(caller, breaker), logger)
+		r := buildRouter(func(c *gin.Context) { c.Next() }, caller, fakeRouteMutator{}, testDestination,
+			newReadiness(caller, testDestination, breaker), logger)
 
 		get := func(path string) *httptest.ResponseRecorder {
 			rec := httptest.NewRecorder()
