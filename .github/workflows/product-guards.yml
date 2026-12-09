@@ -322,6 +322,16 @@ jobs:
           scan_gate "Handlers/wiring must depend on btpingo interfaces (OnPremCaller / OnPremMutator / JWTValidator), not *btpingo.Service directly. See https://pkg.go.dev/github.com/hochfrequenz/btpingo for the library-intent surface (doc.go)." \
             rg -n --hidden --no-ignore-vcs "${GLOBS[@]}" -e "$PATTERN" .
 
+      - name: Deployment planning rejects duplicates and malformed legs
+        run: |
+          set -euo pipefail
+          # deploy.yml's `plan` job runs .github/scripts/plan-deployments.sh
+          # before any cf auth. This pins what it must refuse: two legs with
+          # the same app name or the same destination (neither errors
+          # anywhere else), an invalid client, an unsafe value, an unknown
+          # key. jq is preinstalled on ubuntu-latest.
+          bash .github/scripts/plan-deployments.test.sh
+
       - name: Every manifest.yml ((var)) must have a value in vars.example.yml and deploy.yml
         run: |
           set -euo pipefail
