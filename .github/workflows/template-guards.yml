@@ -124,16 +124,20 @@ jobs:
       # The default run above dropped the demo routes and packages. Assert
       # it, then do the second fixture run: --keep-demos must leave them,
       # and that tree must build and pass its tests too.
+      # Only where the demos exist: a fork that kept this workflow after
+      # deleting examples/ has nothing to drop or keep.
       - name: Default run dropped the demos
+        if: ${{ hashFiles('examples/adtdiscovery/handler.go') != '' }}
         working-directory: ${{ env.WORK }}
         run: |
           set -euxo pipefail
           test ! -e examples/adtdiscovery
           test ! -e examples/adtcheckrun
           test -e examples/invoicesync
-          ! ls cmd/server/demo_*_test.go
+          test -z "$(ls cmd/server/demo_*_test.go 2>/dev/null)"
 
       - name: Second fixture run with --keep-demos
+        if: ${{ hashFiles('examples/adtdiscovery/handler.go') != '' }}
         run: |
           set -euxo pipefail
           KEEP="$RUNNER_TEMP/apply-config-smoke-keep"

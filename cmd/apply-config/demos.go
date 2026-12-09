@@ -39,10 +39,14 @@ var demoDirs = []string{"examples/adtdiscovery", "examples/adtcheckrun"}
 // demoGlobs are deleted file by file.
 var demoGlobs = []string{"cmd/server/demo_*_test.go"}
 
-// demoStubs replace a file, only if it exists.
-var demoStubs = map[string]string{
-	"cmd/server/demos.go":      demosStub,
-	"cmd/server/demos_test.go": demosTestStub,
+// demoStubs replace a file, only if it exists AND still holds the
+// template's demo content (the marker substring). A fork that has put its
+// own routes into the stubbed file keeps them on every later run.
+var demoStubs = []struct {
+	path, marker, stub string
+}{
+	{"cmd/server/demos.go", "examples/adtdiscovery", demosStub},
+	{"cmd/server/demos_test.go", "GET /api/adt-discovery", demosTestStub},
 }
 
 // planDropDemos returns the plan for dropping the demos. overrides carries
@@ -82,13 +86,8 @@ func planDropDemos(root string, overrides map[string][]byte) ([]pending, error) 
 		}
 	}
 
-	stubPaths := make([]string, 0, len(demoStubs))
-	for p := range demoStubs {
-		stubPaths = append(stubPaths, p)
-	}
-	sort.Strings(stubPaths)
-	for _, rel := range stubPaths {
-		abs := filepath.Join(root, filepath.FromSlash(rel))
+	for _, ds := range demoStubs {
+		abs := filepath.Join(root, filepath.FromSlash(ds.path))
 		old, err := readWithOverride(abs, overrides)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -96,8 +95,11 @@ func planDropDemos(root string, overrides map[string][]byte) ([]pending, error) 
 		if err != nil {
 			return nil, err
 		}
+		if !strings.Contains(string(old), ds.marker) {
+			continue // already stubbed, or the fork's own content: leave it
+		}
 		out = append(out, pending{absPath: abs, result: RewriterResult{
-			Name: "drop demo wiring", Path: rel, Before: old, After: []byte(demoStubs[rel]),
+			Name: "drop demo wiring", Path: ds.path, Before: old, After: []byte(ds.stub),
 		}})
 	}
 

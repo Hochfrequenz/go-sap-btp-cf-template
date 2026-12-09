@@ -31,7 +31,7 @@ func newDefaultsRouter(t *testing.T, caller btpingo.OnPremCaller) (*gin.Engine, 
 	t.Helper()
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logs, nil))
-	return buildRouter(func(c *gin.Context) { c.Next() }, caller, fakeRouteMutator{}, testDestination, stubReady{}, logger), &logs
+	return buildRouter(func(c *gin.Context) { c.Next() }, caller, fakeRouteMutator{}, testDestination, stubReady{}, logger, testRoutes), &logs
 }
 
 func serve(r http.Handler, method, path string) *httptest.ResponseRecorder {
@@ -153,5 +153,59 @@ func Test_OpenAPIVersion_NoLiteralInSource(t *testing.T) {
 	}
 	if !regexp.MustCompile(`^huma\.DefaultConfig\("(?:\\.|[^"\\])*",\s*openAPIVersion\(\)\)$`).Match(calls[0]) {
 		t.Errorf("huma.DefaultConfig must take openAPIVersion() as its version, got %s", calls[0])
+	}
+}
+
+// Test_WrongVerbOnAPI_Is405BeforeAuth pins what the main.go comment and
+// the README say: NoMethod is engine-wide, so a wrong verb on an /api
+// path answers 405 even without a token (revealing only which verbs the
+// path has), while the right verb still meets the auth middleware.
+func Test_WrongVerbOnAPI_Is405BeforeAuth(t *testing.T) {
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	rejectAuth := func(c *gin.Context) { c.AbortWithStatus(http.StatusUnauthorized) }
+	r := buildRouter(rejectAuth, erroringCaller{}, fakeRouteMutator{}, testDestination, stubReady{}, logger, testRoutes)
+
+	rec := serve(r, http.MethodPost, "/api/test-get")
+	if rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != "GET" {
+		t.Errorf("POST /api/test-get without token: got %d Allow %q, want 405 Allow GET", rec.Code, rec.Header().Get("Allow"))
+	}
+	if rec := serve(r, http.MethodGet, "/api/test-get"); rec.Code != http.StatusUnauthorized {
+		t.Errorf("GET /api/test-get without token: got %d, want 401", rec.Code)
+	}
+}
+
+// Test_TrailingSlash_IsNotRedirected_OnAPIRoutes is the /api variant of
+// Test_TrailingSlash_IsNotRedirected: no redirect, a JSON 404.
+func Test_TrailingSlash_IsNotRedirected_OnAPIRoutes(t *testing.T) {
+	r, _ := newDefaultsRouter(t, erroringCaller{})
+	for _, path := range []string{"/api/test-get/", "/API/test-get", "/api//test-get"} {
+		rec := serve(r, http.MethodGet, path)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("GET %s: got %d (Location %q), want a 404", path, rec.Code, rec.Header().Get("Location"))
+			continue
+		}
+		decodeEnvelope(t, rec)
+	}
+}
+
+// Test_HumaResponses_CarryNoSchemaLink pins cfg.CreateHooks = nil: huma's
+// default SchemaLinkTransformer would add a host-derived "$schema" key to
+// every body and a Link header, so bodies would differ per hostname and
+// be partly caller-controlled (X-Forwarded-Host).
+func Test_HumaResponses_CarryNoSchemaLink(t *testing.T) {
+	for name, query := range map[string]string{"success": "", "error": "?fail=1"} {
+		t.Run(name, func(t *testing.T) {
+			r, _ := newDefaultsRouter(t, erroringCaller{})
+			req := httptest.NewRequest(http.MethodGet, "/api/test-get"+query, nil)
+			req.Header.Set("X-Forwarded-Host", "evil.example")
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req)
+			if strings.Contains(rec.Body.String(), "$schema") {
+				t.Errorf("body carries $schema: %s", rec.Body.String())
+			}
+			if l := rec.Header().Get("Link"); l != "" {
+				t.Errorf("Link header present: %q", l)
+			}
+		})
 	}
 }

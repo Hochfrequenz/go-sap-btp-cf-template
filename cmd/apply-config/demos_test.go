@@ -25,8 +25,8 @@ func demoTree(t *testing.T) string {
 	write("examples/adtdiscovery/handler_test.go", "package adtdiscovery_test\n")
 	write("examples/adtcheckrun/handler.go", "package adtcheckrun\n")
 	write("examples/invoicesync/handler.go", "package invoicesync\n")
-	write("cmd/server/demos.go", "package main\n\nvar real = true\n")
-	write("cmd/server/demos_test.go", "package main\n\nvar demoRoutes = map[string]bool{\"GET /x\": true}\n")
+	write("cmd/server/demos.go", "package main\n\n// examples/adtdiscovery wiring\nvar real = true\n")
+	write("cmd/server/demos_test.go", "package main\n\nvar demoRoutes = map[string]bool{\"GET /api/adt-discovery\": true}\n")
 	write("cmd/server/demo_client_gone_test.go", "package main\n")
 	write("cmd/server/demo_router_test.go", "package main\n")
 	write("cmd/server/router_test.go", "package main\n")
@@ -115,6 +115,28 @@ func Test_Run_DropDemosOnATreeWithoutDemosIsANoOp(t *testing.T) {
 	}
 }
 
+// A fork that put its own routes into the stubbed demos.go must keep them
+// when it re-runs apply-config (for example after editing config.yml).
+func Test_Run_KeepsAForksOwnRoutesInTheStubbedFiles(t *testing.T) {
+	dir := demoTree(t)
+	writeMinimalForRun(t, dir)
+	_, err := Run(dir, testConfig(), false)
+	then.AssertThat(t, err, is.Nil())
+
+	mine := "package main\n\n// my routes\nfunc registerRoutes() {}\n"
+	then.AssertThat(t, os.WriteFile(filepath.Join(dir, "cmd/server/demos.go"), []byte(mine), 0o644), is.Nil())
+	mineTest := "package main\n\nvar demoRoutes = map[string]bool{\"GET /api/mine\": true}\n"
+	then.AssertThat(t, os.WriteFile(filepath.Join(dir, "cmd/server/demos_test.go"), []byte(mineTest), 0o644), is.Nil())
+
+	res, err := Run(dir, testConfig(), false)
+	then.AssertThat(t, err, is.Nil())
+	then.AssertThat(t, res.HasChanges(), is.False())
+	got, _ := os.ReadFile(filepath.Join(dir, "cmd/server/demos.go"))
+	then.AssertThat(t, string(got), is.EqualTo(mine))
+	gotTest, _ := os.ReadFile(filepath.Join(dir, "cmd/server/demos_test.go"))
+	then.AssertThat(t, string(gotTest), is.EqualTo(mineTest))
+}
+
 // The stubs are Go source embedded in a string: pin the parts a fork
 // relies on, since only the smoke job in template-guards.yml compiles them.
 func Test_demosStub_HasTheFunctionsMainGoCalls(t *testing.T) {
@@ -122,6 +144,10 @@ func Test_demosStub_HasTheFunctionsMainGoCalls(t *testing.T) {
 		then.AssertThat(t, strings.Contains(demosStub, want), is.True())
 	}
 	then.AssertThat(t, strings.Contains(demosTestStub, "var demoRoutes = map[string]bool{}"), is.True())
+	// A stub must not contain its own marker, or every run would replace it again.
+	for _, ds := range demoStubs {
+		then.AssertThat(t, strings.Contains(ds.stub, ds.marker), is.False())
+	}
 }
 
 // writeMinimalForRun adds the files Run's single-file rewriters require.

@@ -234,6 +234,12 @@ func newReadiness(caller btpingo.OnPremCaller, destination string, breaker *btpi
 		btpingo.WithReadinessGate(breaker.Gate))
 }
 
+// routeRegistrar mounts routes on the huma API and the /api group of a
+// router. It is a seam for tests, which add test-local routes to exercise
+// the middleware and defaults buildRouter installs, so those tests do not
+// depend on the demo routes (apply-config deletes them in a fork).
+type routeRegistrar func(hapi huma.API, api *gin.RouterGroup)
+
 // buildRouter wires the Gin router from its abstract dependencies —
 // NOT from *btpingo.Service directly. Handlers added here are testable
 // with a one-method fake (see examples/*_test.go) and decoupled from
@@ -253,7 +259,7 @@ func newReadiness(caller btpingo.OnPremCaller, destination string, breaker *btpi
 // ready is the /readyz handler (btpingo.NewReadiness in main). It is a
 // parameter rather than built here so router tests can pass a stub and
 // never probe anything.
-func buildRouter(authMW gin.HandlerFunc, caller btpingo.OnPremCaller, mutator btpingo.OnPremMutator, destination string, ready http.Handler, logger *slog.Logger) *gin.Engine {
+func buildRouter(authMW gin.HandlerFunc, caller btpingo.OnPremCaller, mutator btpingo.OnPremMutator, destination string, ready http.Handler, logger *slog.Logger, extra ...routeRegistrar) *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
 	// The backend app is directly reachable on its .cfapps.* route, not
@@ -368,6 +374,9 @@ func buildRouter(authMW gin.HandlerFunc, caller btpingo.OnPremCaller, mutator bt
 	// The demo routes live in demos.go (apply-config replaces that file
 	// unless run with --keep-demos); fork routes go there too.
 	registerRoutes(hapi, api, caller, mutator, destination)
+	for _, register := range extra {
+		register(hapi, api)
+	}
 
 	return r
 }

@@ -164,9 +164,11 @@ The template mounts two demo routes (`GET /api/adt-discovery`, `POST /api/adt-ch
 
 - `examples/adtdiscovery` and `examples/adtcheckrun` are deleted (`examples/invoicesync` is never mounted and stays as a crib-sheet);
 - `cmd/server/demos.go`, the one file that registers the routes and defines the readiness probe, becomes an empty `registerRoutes` plus a probe of SAP's standard `/sap/bc/ping` (reasoned from SAP's documentation, not measured: replace it with the cheapest read-only GET of your own backend, see [Readiness](#readiness-readyz));
-- `cmd/server/demos_test.go` loses the two allow-list entries, and `cmd/server/demo_*_test.go`, the tests that need a demo route behind them, are deleted. The generic router tests (JSON 404/405, no redirects, HEAD on probes, auth gating) stay; re-create the ones that need a huma route against your own first route.
+- `cmd/server/demos_test.go` loses the two allow-list entries, and `cmd/server/demo_*_test.go`, the tests that need a demo route behind them, are deleted. The generic router tests (JSON 404/405, no redirects, HEAD on probes, auth gating, the JSON-body rule, the published error schema) stay: they run against test-local routes in `cmd/server/testroutes_test.go`, mounted through `buildRouter`'s test seam. What goes with the demos is the demo handlers' own tests, including the client-gone and timeout tests through the router.
 
-`--dry-run` lists every file it would delete or replace, `--check` exits 1 while the tree still differs, and a second run changes nothing. To keep the demos, for example to explore the template, pass `--keep-demos` on every run. The template repository itself keeps its demos: only a fork's run drops them, so run it here with `--keep-demos`. CI runs both variants against a scratch copy (`template-guards.yml`).
+The rest of this README, `CLAUDE.md` and `docs/` keep pointing at the demo handlers as examples (`examples/adtdiscovery/handler.go` and so on); in a fork after this step those paths are gone, so read them as references into the upstream template.
+
+`--dry-run` lists every file it would delete or replace, `--check` exits 1 while the tree still differs, and a second run changes nothing. `smoke-btp.py --with-sap` and the post-deploy `/readyz` check work with or without the demos. A rerun leaves a stubbed `demos.go` or `demos_test.go` alone once you have put your own content into it. To keep the demos, for example to explore the template, pass `--keep-demos` on every run. The template repository itself keeps its demos: only a fork's run drops them, so run it here with `--keep-demos`. CI runs both variants against a scratch copy (`template-guards.yml`).
 
 ### Not rewritten - manual fork chores
 
@@ -1072,7 +1074,7 @@ A `401 invalid token: ... invalid audience` here points at section 7 of this dep
 </details>
 
 <details>
-<summary>6c. <code>/api/adt-discovery</code> — full three-leg call to on-prem SAP</summary>
+<summary>6c. <code>/api/adt-discovery</code> — full three-leg call to on-prem SAP (template demo route; a fork that ran <code>apply-config</code> uses <code>/readyz</code> or its own route instead)</summary>
 
 Simplest: open the URL in the same browser you used for 6b — the approuter session cookie is already set, and the browser will render the JSON response. A compact `{"workspaces":[…]}` payload is the success signal.
 
@@ -1265,7 +1267,7 @@ curl -fsS https://<approuter-host>.<domain>/version            # "version" is th
 cf login && python3 scripts/smoke-btp.py --expect-version vX.Y.Z
 ```
 
-> **Run `scripts/smoke-btp.py` once per deploy, never in a loop.** It reads the XSUAA credentials from `cf env` in memory only (never printed or stored), fetches one `client_credentials` token and calls `/healthz`, `/version` and `GET /api/me` once each, stopping at the first failure. `--with-sap` adds `GET /api/adt-discovery`, the one call that **reaches SAP** and logs on with the destination's technical user. With a wrong or expired destination password, one `--with-sap` call costs one failed SAP logon, and after that the [logon breaker](#protect-the-sap-technical-user-the-logon-breaker) refuses calls without reaching SAP. A fork that removed the breaker pays **two** per call: btpingo then re-reads the destination and retries once on a 401. SAP locks the user after a few failed logons (**SAP user lockout**), so run it once, never in a loop, and if a call fails, fix the cause before running it again. On Windows use `py scripts/smoke-btp.py ...` if `python3` is not on PATH. `--app` defaults to the app name from `config.yml` (`apply-config` rewrites the `DEFAULT_APP` literal).
+> **Run `scripts/smoke-btp.py` once per deploy, never in a loop.** It reads the XSUAA credentials from `cf env` in memory only (never printed or stored), fetches one `client_credentials` token and calls `/healthz`, `/version` and `GET /api/me` once each, stopping at the first failure. `--with-sap` adds `GET /readyz`, whose probe is the one call that **reaches SAP** and logs on with the destination's technical user (it answers from a 30 s cache, and works the same in a fork that dropped the demo routes). With a wrong or expired destination password, one `--with-sap` call costs one failed SAP logon, and after that the [logon breaker](#protect-the-sap-technical-user-the-logon-breaker) refuses calls without reaching SAP. A fork that removed the breaker pays **two** per call: btpingo then re-reads the destination and retries once on a 401. SAP locks the user after a few failed logons (**SAP user lockout**), so run it once, never in a loop, and if a call fails, fix the cause before running it again. On Windows use `py scripts/smoke-btp.py ...` if `python3` is not on PATH. `--app` defaults to the app name from `config.yml` (`apply-config` rewrites the `DEFAULT_APP` literal).
 
 **Roll back** in one of two ways. Both deploy a commit that went through a release and its `gate`:
 
