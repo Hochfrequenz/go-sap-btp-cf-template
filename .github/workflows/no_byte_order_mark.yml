@@ -13,6 +13,6 @@ jobs:
   bom-check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: arma-actions/bom-check@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: arma-actions/bom-check@068e0ff48e2f45abb89a35836ce085f32f20c97f # v1.1
         name: Check for BOM

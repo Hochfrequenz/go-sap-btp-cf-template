@@ -1086,10 +1086,18 @@ This is a health probe, **not an RPC implementation or a replacement for the tem
 
 ## Continuous deployment
 
-`.github/workflows/deploy.yml` deploys both apps on every **published GitHub Release** (not on push-to-main, not on plain tag pushes — only the explicit "Publish release" click). "Both apps" assumes the approuter is kept — see ["Do you need the approuter?"](#do-you-need-the-approuter). The workflow has two jobs:
+`.github/workflows/deploy.yml` deploys both apps on every **published GitHub Release** (not on push-to-main, not on plain tag pushes — only the explicit "Publish release" click).
+That is the only trigger: the workflow has no `workflow_dispatch`, because a manual run would execute the identical deploy job, so "check the pipeline" and "push this ref over the live app" would be the same click, from any branch. The PR workflows and the `gate` job prove the pipeline; rollback is described in [Release and rollback](#release-and-rollback). "Both apps" assumes the approuter is kept — see ["Do you need the approuter?"](#do-you-need-the-approuter). The workflow has two jobs:
 
 1. **`gate`** — `go vet`, `go test ./... -race`, `golangci-lint`, `gofmt --diff`. All four must pass green.
-2. **`deploy`** — only runs if `gate` was green. Cross-compiles a static Linux binary on the runner (same `make build-linux` a laptop would run), injects build metadata via `-ldflags` (`version`, `commit`, `branch`, `build_date`, all from `.github/scripts/build-info.sh`: version is the release tag, branch is the repository's default branch for a release cut from it and never `HEAD` or a SHA), installs `cf` v8, pushes backend and approuter per `manifest.yml` (backend is already `binary_buildpack` with `command: ./bin/server`, approuter keeps `nodejs_buildpack`), then smoke-tests `/healthz` (app is up) and `/version` (ldflags were actually injected — `commit` must not equal `"unknown"`), and fails the workflow if either check doesn't pass.
+2. **`deploy`** — only runs if `gate` was green. Cross-compiles a static Linux binary on the runner (same `make build-linux` a laptop would run), injects build metadata via `-ldflags` (`version`, `commit`, `branch`, `build_date`, all from `.github/scripts/build-info.sh`: version is the release tag, branch is the repository's default branch for a release cut from it and never `HEAD` or a SHA), installs a pinned, checksum-verified `cf` CLI, pushes backend and approuter per `manifest.yml` (backend is already `binary_buildpack` with `command: ./bin/server`, approuter keeps `nodejs_buildpack`), then smoke-tests `/healthz` (app is up) and `/version` (ldflags were actually injected — `commit` must not equal `"unknown"`), and fails the workflow if either check doesn't pass. Last, it calls [`/readyz`](#readiness-readyz) **once** and reports the result as a notice (200) or a warning (anything else) **without failing the run**. `/healthz` and `/version` say nothing about the destination, the Cloud Connector or SAP, and a deploy can stay green for weeks while every SAP call fails. The call is not retried and must never become a loop: with a wrong destination password, every call that reaches SAP is a failed logon towards the technical user's lock. It reports rather than fails because the app is deployed either way, and a red run invites a re-run, which is one more call.
+
+**Pinned third-party code.** The deploy job holds the CF password, so it is where a moved tag or a swapped download matters:
+
+- Every `uses:` in `.github/workflows/` is pinned to a full commit SHA with the version as a trailing comment (`actions/checkout@<sha> # v7.0.1`). Dependabot updates the SHA and the comment together.
+- The `cf` CLI is an exact version (`CF_CLI_VERSION` in `deploy.yml`), downloaded from the CLI's GitHub release and checked with `sha256sum -c .github/cf-cli.sha256` before it is installed. **Bump the version and the checksum together**, in one commit; the comment above that step in `deploy.yml` shows how. The checksum file names the archive by version, and `.github/workflows/cf-cli-pin.yml` fails a PR that bumps one without the other. Dependabot does not track `CF_CLI_VERSION`: CLI updates are manual.
+
+**Dependabot PRs merge themselves, majors included.** `.github/workflows/dependabot_automerge.yml` approves every Dependabot PR and enables auto-merge. That is a deliberate choice: the tests protect us. A dependency update that changes behaviour, a major of gin, huma, the JWT library or an action included, has to get through `go test -race`, the linters and the template guards before it lands, and the deploy `gate` runs them again on the release commit. This only holds if `main` requires those checks: with no required status checks, `gh pr merge --auto` merges at once. A fork that wants a human on majors filters on `dependabot/fetch-metadata`'s `update-type` in that workflow.
 
 A fork that is a public module can warm `proxy.golang.org` after a release with `GOPROXY=proxy.golang.org go list -m <module>@<tag>`; a private fork can't (the proxy cannot fetch it).
 
@@ -1100,18 +1108,24 @@ A fork that is a public module can warm `proxy.golang.org` after a release with 
 | `CF_USER`     | Email address of a SAP ID Service account with the `SpaceDeveloper` role on the deploy target space. |
 | `CF_PASSWORD` | That account's SAP ID Service password.                                                              |
 
-Set both at **Settings → Secrets and variables → Actions → New repository secret**.
+Set both at **Settings → Secrets and variables → Actions → New repository secret**, with the technical user from the next section.
 If either is missing, the deploy job fails loudly at `cf auth` instead of silently pushing with empty credentials.
+
+### One-time fork chores (repository settings)
+
+A template cannot carry repository settings. After forking, set them once:
+
+1. **Create the technical deploy user** and store it as `CF_USER` / `CF_PASSWORD` (see [Which CF identity to use](#which-cf-identity-to-use)).
+2. **Protect `main` with a ruleset that requires the CI checks** (Settings → Rules → Rulesets): the checks `test`, `coverage`, `lint`, `prettier`, `apply-config smoke (fixture rewrite + build + test)` and `magic-string gate (module path + ./cmd/server)`, plus pull requests and no force pushes. This repository's own `main` ruleset is set up that way. Dependabot automerge relies on it; without required checks it merges unchecked.
+3. **Let the automerge workflow work**: Settings → General → Pull Requests → **Allow auto-merge**, and Settings → Actions → General → Workflow permissions → **Allow GitHub Actions to create and approve pull requests**. Both are off in a new repository; without them `dependabot_automerge.yml` fails at its approve or merge step and nothing merges.
+4. **On a GitHub fork, enable Dependabot version updates** (Settings → Code security); they are off on forks. A repository created from the template picks up `.github/dependabot.yml` (Go modules and GitHub Actions) automatically.
 
 ### Which CF identity to use
 
 `cf auth` authenticates non-interactively with a username and password.
 This works only for accounts that have a **local password in the SAP ID Service** — it does not work for accounts that authenticate exclusively via corporate SSO (SAML federation), because those accounts have no usable password outside of a browser redirect.
 
-**SAP P-users (accounts.sap.com) work** and are the simplest starting point: a P-user lives in the SAP ID Service by default, authenticates non-interactively, and requires no admin involvement to set up.
-Use your own P-user to prove the pipeline end-to-end, then replace it with a dedicated technical user once the pipeline is stable.
-
-**Dedicated technical user (recommended for anything beyond a personal fork):**
+**Step 1 of the CD setup: a dedicated technical SAP ID user.** Do this before the first release, not "once the pipeline is stable": a personal account that goes in first tends to stay. With a person's account in `CF_USER`, every release breaks when that person leaves or changes the password, and every deploy is attributed to that person.
 Create a new SAP ID Service account at [accounts.sap.com](https://accounts.sap.com) with a CI-specific email (e.g. `ci-deploy@your-org.com`).
 A Subaccount Administrator then creates the corresponding shadow user in BTP cockpit (Security → Users → Create, Identity Provider: SAP ID Service) and grants the `SpaceDeveloper` role via Cloud Foundry → Spaces → your-space → Space Members → Add Members, or:
 
@@ -1120,6 +1134,8 @@ cf set-space-role ci-deploy@your-org.com "<your-cf-org>" "<your-cf-space>" Space
 ```
 
 A dedicated account is revocable without affecting a real person, has a password that does not expire alongside any corporate identity lifecycle, and produces an audit trail that attributes deploys to a service identity rather than an individual.
+
+**Your own account (a P-user from accounts.sap.com, which has a local SAP ID password) is only for a local, one-off proof**: `cf login` on your laptop and a manual `cf push` to a space of your own, to see that the app starts. Never store it in the repository secrets.
 
 The alternative — `cf login --sso` with a temporary passcode — is interactive-only and not suitable for CI.
 
@@ -1135,7 +1151,7 @@ The committed `manifest.yml` declares `buildpacks: [binary_buildpack]` with `com
 gh release create vX.Y.Z --target main --generate-notes
 ```
 
-**Watch** the `Deploy to BTP on release` run (`gh run watch`): `gate` first, then `deploy`, whose last step is the smoke test of `/healthz` and `/version` (it fails the run if `/version` does not report the release tag).
+**Watch** the `Deploy to BTP on release` run (`gh run watch`): `gate` first, then `deploy`, which smoke-tests `/healthz` and `/version` (it fails the run if `/version` does not report the release tag) and then calls `/readyz` once. Read that step's notice or warning: a warning means the app is deployed but does not reach SAP. Look at `cf logs <backend-host> --recent` before anything calls SAP again.
 
 **Check afterwards:**
 
@@ -1147,14 +1163,22 @@ cf login && python3 scripts/smoke-btp.py --expect-version vX.Y.Z
 
 > **Run `scripts/smoke-btp.py` once per deploy, never in a loop.** It reads the XSUAA credentials from `cf env` in memory only (never printed or stored), fetches one `client_credentials` token and calls `/healthz`, `/version` and `GET /api/me` once each, stopping at the first failure. `--with-sap` adds `GET /api/adt-discovery`, the one call that **reaches SAP** and logs on with the destination's technical user. With a wrong or expired destination password, one `--with-sap` call costs one failed SAP logon, and after that the [logon breaker](#protect-the-sap-technical-user-the-logon-breaker) refuses calls without reaching SAP. A fork that removed the breaker pays **two** per call: btpingo then re-reads the destination and retries once on a 401. SAP locks the user after a few failed logons (**SAP user lockout**), so run it once, never in a loop, and if a call fails, fix the cause before running it again. On Windows use `py scripts/smoke-btp.py ...` if `python3` is not on PATH. `--app` defaults to the app name from `config.yml` (`apply-config` rewrites the `DEFAULT_APP` literal).
 
-**Roll back** by redeploying the previous tag. `deploy.yml` has `workflow_dispatch`, and run from a tag ref it checks out that tag, so the build, the gate and `/version` all refer to the old release:
+**Roll back** in one of two ways. Both deploy a commit that went through a release and its `gate`:
 
-```sh
-gh workflow run deploy.yml --ref vPREVIOUS
-gh run watch
-```
+1. **Re-run the previous release's workflow run**, within 30 days of that run (GitHub keeps re-runs available for 30 days). A re-run uses the old run's commit, workflow file and release event, so the build, the gate and `/version` all refer to the old tag:
 
-Pick a tag that already contains a `deploy.yml` with `workflow_dispatch` (GitHub runs the workflow file of the chosen ref). That also means the old tag's own `deploy.yml` env and `manifest.yml` are used: if the CF org, space or host changed since then, the rollback pushes to the old coordinates. Only tags cut after the PR that added this section assert `/version == tag` in the deploy smoke; for older tags, run `python3 scripts/smoke-btp.py --expect-version vPREVIOUS` after the rollback. The workflow has `concurrency: {group: deploy, cancel-in-progress: false}`, so a rollback dispatched while a release deploy is running queues instead of interleaving two `cf push` runs. The run does not touch service instances: XSUAA, destination and `xs-security.json` changes made since are not rolled back. Then **fix forward**: merge the fix and cut a patch release (`vX.Y.Z+1`). Do not leave the rollback as the long-term state.
+   ```sh
+   gh run list --workflow deploy.yml --event release   # find the run of vPREVIOUS
+   gh run rerun <run-id>
+   gh run watch <run-id>
+   ```
+
+   It uses the old commit's `deploy.yml` env and `manifest.yml`: if the CF org, space or host changed since then, the re-run pushes to the old coordinates. Secrets are read when the job starts, so the re-run uses the current `CF_USER` / `CF_PASSWORD`.
+
+2. **Once that run is older than 30 days, GitHub refuses the re-run; cut a new patch release instead**: revert the faulty change on `main` and release `vX.Y.Z+1` as above.
+
+There is no manual deploy of an arbitrary ref. That is the price of having no `workflow_dispatch`, accepted so that a deploy always means a published release.
+The workflow has `concurrency: {group: deploy, cancel-in-progress: false}`, so a re-run started while a release deploy is running queues instead of interleaving two `cf push` runs. Neither path touches service instances: XSUAA, destination and `xs-security.json` changes made since are not rolled back. After a re-run, **fix forward**: merge the fix and cut a patch release. Do not leave the rollback as the long-term state.
 
 ## Local development
 
