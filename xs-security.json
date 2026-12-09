@@ -5,6 +5,7 @@
   "scopes": [
     { "name": "$XSAPPNAME.User", "description": "Regular authenticated user" }
   ],
+  "authorities": [ "$XSAPPNAME.User" ],
   "role-templates": [
     {
       "name": "User",

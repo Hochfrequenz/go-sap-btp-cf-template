@@ -8,3 +8,7 @@ sap-destination: my-sap-destination
 # sap-client, so the SAP system's default client applies. Set it when one
 # system has several clients or no default client (README §"Pin the SAP client").
 sap-client: ""
+# The qualified XSUAA scope every /api route requires, for example
+# go-btp-mwe!t1234.User (see your token's scope claim). "" switches the
+# check off, which is the default (README §"Guard routes with scopes").
+xsuaa-required-scope: ""

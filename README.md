@@ -388,7 +388,7 @@ To genuinely lift the cap on one route, structure that route under its own route
 
 #### JSON-only writes
 
-`cmd/server/main.go`'s `requireJSONBody` middleware sits on the `api` group, after `authMW`. A `POST`, and any `PUT`/`PATCH`/`DELETE` that carries a body, is rejected with a typed `415` (`code: "invalid_request"`) unless its media type is `application/json` or `application/*+json`; parameters such as `charset` are ignored, and a missing `Content-Type` is rejected. `GET`/`HEAD`/`OPTIONS` and bodyless `PUT`/`PATCH`/`DELETE` pass through. A route that must accept another format (for example a fork's `ginpingo.ProxyHandler` forwarding XML) goes on a sibling group without the middleware: `raw := r.Group("/api", authMW)`. On the approuter side (see ["Do you need the approuter?"](#do-you-need-the-approuter)), `web/xs-app.json`'s `^/api/(.*)$` route leaves CSRF protection at its default (on): a browser session writing through the approuter first fetches a token with `GET /api/me` and `X-CSRF-Token: Fetch`, then sends it as `X-CSRF-Token`. Requests carrying `x-approuter-authorization`, and callers of the backend's own route, are not subject to that check.
+`cmd/server/main.go`'s `requireJSONBody` middleware sits on the `api` group, after `authMW`. A `POST`, and any `PUT`/`PATCH`/`DELETE` that carries a body, is rejected with a typed `415` (`code: "invalid_request"`) unless its media type is `application/json` or `application/*+json`; parameters such as `charset` are ignored, and a missing `Content-Type` is rejected. `GET`/`HEAD`/`OPTIONS` and bodyless `PUT`/`PATCH`/`DELETE` pass through. A route that must accept another format (for example a fork's `ginpingo.ProxyHandler` forwarding XML) goes on a sibling group without the middleware: `raw := r.Group("/api", authChain(authMW, requiredScope)...)`. A sibling group inherits **nothing** from the `api` group, so build its chain from `authChain` (authentication plus the scope check, [below](#guard-routes-with-scopes-and-correlate-logs-with-a-request-id)), never from `authMW` alone: with `XSUAA_REQUIRED_SCOPE` set, a route on `r.Group("/api", authMW)` would be reachable without the scope. On the approuter side (see ["Do you need the approuter?"](#do-you-need-the-approuter)), `web/xs-app.json`'s `^/api/(.*)$` route leaves CSRF protection at its default (on): a browser session writing through the approuter first fetches a token with `GET /api/me` and `X-CSRF-Token: Fetch`, then sends it as `X-CSRF-Token`. Requests carrying `x-approuter-authorization`, and callers of the backend's own route, are not subject to that check.
 
 #### Router defaults: JSON 404/405, no redirects, HEAD on probes
 
@@ -457,8 +457,13 @@ and never `huma.Error502BadGateway(...)` and friends: those have no context, so 
 ### Guard routes with scopes and correlate logs with a request ID
 
 The JWT middleware checks signature, audience and the time claims: `exp` (required), `nbf`, and `iat` (a token issued in the future, beyond the 30 s leeway, is rejected).
-It does **not** enforce scopes, because this MWE ships no scope-gated route.
-The moment you add one, use `ginpingo.RequireScope(...)` rather than reading the `scope` claim by hand: the helper does exact-match (no `strings.Contains` trap where `Unauthorized-User` would match `User`) and produces the same 403 envelope as every other error in the repo.
+It does **not** enforce scopes by itself. **The scope check is OFF by default**: with `XSUAA_REQUIRED_SCOPE` unset (the shipped state, including the template's own deployment), every valid token of the bound XSUAA instance reaches every `/api` route, with the destination's technical-user authority toward SAP, whether or not its user holds the role collection. Assigning or withholding the role collection in the BTP cockpit changes nothing until you switch the check on.
+
+**Switch it on** by setting `XSUAA_REQUIRED_SCOPE` to the qualified scope, for example `go-btp-mwe!t1234.User` (copy it from the `scope` claim of a token; a bare `User` 403s every request). In `manifest.yml` it is `((xsuaa-required-scope))`, from `vars.yml` or the `env:` block of `deploy.yml`; empty means off. `cmd/server`'s `apiGuard` then puts `ginpingo.RequireScope` **directly after the JWT middleware** on the `/api` group: before `callerContext`, `requireJSONBody` and every route, the OpenAPI document and the docs page included. Placement is the control: gin applies `Use()` only to routes registered after it, so a `RequireScope` appended at the end of `buildRouter` compiles, passes handler tests and enforces nothing. `Test_buildRouter_ScopeGateCoversEveryAPIRoute` walks the real route table and expects 403 on every `/api` route for a token without the scope.
+
+`xs-security.json` lists `"authorities": ["$XSAPPNAME.User"]`, so the app's own `client_credentials` token (from a service key, used by smoke tests and machine clients) carries the scope. An existing instance needs the update (`cf update-service go-xsuaa -c xs-security.json`; for an MTA deployment a redeploy with the extension descriptor). What the downstream products measured on BTP, not re-measured here: after such an update the `client_credentials` token of an **existing** service key carried the scope (2026-12-05, observed once); all service keys of one instance share one OAuth client and therefore the same scopes, so the check refuses only tokens of an instance that was not updated and cannot tell consumers apart; a second token from the same client with `scope=uaa.resource` lacks the scope and is answered **403, not 401** (2026-12-06, two deployments), which proves the refusal on a live deployment. A token from **another** XSUAA instance, granted this scope through `grant-as-authority-to-apps`, is expected to be refused with 401 by the current `btpingo` validator, which requires this app's client ID in `aud` (a measurement from 2026-12-06, tracked in Hochfrequenz/btpingo#27); do not rely on that path until it is settled.
+
+For a scope beyond that baseline (an `Admin` scope on one route), or if you prefer to gate per route, use `ginpingo.RequireScope(...)` rather than reading the `scope` claim by hand: the helper does exact-match (no `strings.Contains` trap where `Unauthorized-User` would match `User`) and produces the same 403 envelope as every other error in the repo.
 
 ```go
 api := r.Group("/api")
@@ -593,10 +598,11 @@ Keep Cloud Foundry's health check off `/readyz` (the manifest leaves it on the d
 
 Two environment variables decide which SAP system a deployment talks to. `cmd/server`'s `LoadConfig(getenv)` validates them at startup and reports every problem in one message (the app refuses to start, so a wrong value is a crash at `cf push`, not a wrong answer later).
 
-| Variable          | Required | Meaning                                                                                                                                      |
-| ----------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `SAP_DESTINATION` | yes      | the BTP Destination's name (case-sensitive, no surrounding whitespace); handed to every handler, so no handler carries a destination literal |
-| `SAP_CLIENT`      | no       | exactly three digits, quoted so `010` keeps its zero; sent as `sap-client` on every on-prem call. Empty or unset: nothing is sent            |
+| Variable               | Required | Meaning                                                                                                                                                       |
+| ---------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SAP_DESTINATION`      | yes      | the BTP Destination's name (case-sensitive, no surrounding whitespace); handed to every handler, so no handler carries a destination literal                  |
+| `SAP_CLIENT`           | no       | exactly three digits, quoted so `010` keeps its zero; sent as `sap-client` on every on-prem call. Empty or unset: nothing is sent                             |
+| `XSUAA_REQUIRED_SCOPE` | no       | the qualified XSUAA scope every `/api` route requires (`<xsappname>!t<tenant>.User`, no whitespace). Empty or unset: the scope check is **off** (the default) |
 
 Both are set per app: `manifest.yml` reads them from `((sap-destination))` and `((sap-client))`, and the values come from `vars.yml` (copy `vars.example.yml`) or, in CI, from the `env:` block of `.github/workflows/deploy.yml`. They are plain values, not secrets. `apply-config` does not write them: they are runtime configuration, not part of the fork's identity.
 
@@ -972,7 +978,7 @@ Skipping this yields "redirect URI mismatch" on the first OAuth login.
 </details>
 
 <details>
-<summary>5b. Create a Role Collection and assign it to yourself — only matters once you add a scope-gated route</summary>
+<summary>5b. Create a Role Collection and assign it to yourself — matters once <code>XSUAA_REQUIRED_SCOPE</code> is set (or you add a scope-gated route)</summary>
 
 `xs-security.json` defines a `User` role template. XSUAA issues tokens without scopes until a Role Collection containing that role is assigned to your BTP user.
 
@@ -981,7 +987,7 @@ Skipping this yields "redirect URI mismatch" on the first OAuth login.
 3. Security → **Users** → your user → add the new Role Collection.
 4. If you were already logged in through the approuter, log out (`/logout`) and back in so the new token carries the scope.
 
-The `/api/*` routes this MWE ships with do **not** enforce the `User` scope — the JWT middleware validates signature, audience and the time claims (`exp`, `nbf`, `iat`) but not scopes, so a valid XSUAA user passes regardless of Role Collection. 5b matters the moment you add a scope-gated route (e.g. `c.MustGet(ginpingo.ClaimsContextKey)` then checking `scope` contains `User`); without 5b, that route would 403 even though login succeeds.
+By default the `/api/*` routes do **not** enforce the `User` scope: with `XSUAA_REQUIRED_SCOPE` unset the JWT middleware validates signature, audience and the time claims (`exp`, `nbf`, `iat`) but not scopes, so a valid XSUAA user passes regardless of Role Collection, and this step changes nothing. Once you set `XSUAA_REQUIRED_SCOPE` to the qualified `User` scope (see [Guard routes with scopes](#guard-routes-with-scopes-and-correlate-logs-with-a-request-id)), this step is **required**: a user without the Role Collection gets `403 forbidden` on every `/api` route even though login succeeds. Machine clients need no Role Collection: the `authorities` entry in `xs-security.json` gives the instance's own `client_credentials` token the scope.
 
 </details>
 

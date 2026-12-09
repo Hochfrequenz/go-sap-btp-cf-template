@@ -36,6 +36,10 @@ env:
   # sap-client: the SAP system's default client decides, which is what
   # this deployment did before the variable existed.
   SAP_CLIENT: ""
+  # The qualified XSUAA scope every /api route requires, or empty. Empty
+  # switches the scope check off (the default, and what this deployment
+  # ran before the variable existed).
+  XSUAA_REQUIRED_SCOPE: ""
 
 jobs:
   # Gate — tests, vet, lint, fmt all must pass green. The deploy job only
@@ -150,6 +154,12 @@ jobs:
               exit 1
               ;;
           esac
+          case "$XSUAA_REQUIRED_SCOPE" in
+            *[[:space:]\"\\$]*)
+              echo "::error::XSUAA_REQUIRED_SCOPE must be empty or one scope without whitespace, quote, backslash or dollar sign."
+              exit 1
+              ;;
+          esac
           case "$SAP_CLIENT" in
             "" | [0-9][0-9][0-9]) ;;
             *)
@@ -178,6 +188,7 @@ jobs:
           domain: ${DOMAIN}
           sap-destination: "${SAP_DESTINATION}"
           sap-client: "${SAP_CLIENT}"
+          xsuaa-required-scope: "${XSUAA_REQUIRED_SCOPE}"
           EOF
           cat vars.yml
 

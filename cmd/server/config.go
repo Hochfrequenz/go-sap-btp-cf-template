@@ -23,6 +23,15 @@ type Config struct {
 	// default client decides (the ICF node's logon data, otherwise
 	// login/system_client). Keep it as text: "010" keeps its zero.
 	SAPClient string
+
+	// RequiredScope, when non-empty, is a qualified XSUAA scope every /api
+	// route requires (ginpingo.RequireScope, directly after the JWT
+	// middleware). From XSUAA_REQUIRED_SCOPE; OPTIONAL, and OFF when
+	// empty: with it unset every valid token of the bound XSUAA instance
+	// reaches the routes, whatever role collections it carries. The value is
+	// the qualified name as it appears in a token's scope claim, for example
+	// "go-btp-mwe!t1234.User", never the bare "User".
+	RequiredScope string
 }
 
 // LoadConfig reads the configuration through getenv (never os.Getenv
@@ -34,6 +43,8 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	cfg := Config{
 		Destination: getenv("SAP_DESTINATION"),
 		SAPClient:   getenv("SAP_CLIENT"),
+
+		RequiredScope: getenv("XSUAA_REQUIRED_SCOPE"),
 	}
 	var problems []string
 
@@ -52,6 +63,13 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	// opaque 401 from SAP, the failure this validation exists to prevent.
 	if c := cfg.SAPClient; c != "" && !isThreeDigits(c) {
 		problems = append(problems, fmt.Sprintf("SAP_CLIENT must be exactly three digits when set (leave it unset to use the SAP system's default client), got %q", c))
+	}
+
+	// Optional and off when empty. When set it must be one token: a stray
+	// space or newline pasted into a variable would otherwise make every
+	// request answer 403, with a message that looks right.
+	if sc := cfg.RequiredScope; sc != "" && (strings.TrimSpace(sc) != sc || strings.ContainsAny(sc, " \t\r\n")) {
+		problems = append(problems, fmt.Sprintf("XSUAA_REQUIRED_SCOPE %q must be one qualified scope without whitespace, for example <xsappname>!t<tenant>.User (leave it unset to switch the scope check off)", sc))
 	}
 
 	if len(problems) > 0 {

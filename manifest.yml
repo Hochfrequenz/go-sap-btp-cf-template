@@ -46,6 +46,12 @@ applications:
       # has several clients, or has no default client. README §"Pin the
       # SAP client". Quoted in vars.yml so "010" keeps its zero.
       SAP_CLIENT: ((sap-client))
+      # OPTIONAL scope check on every /api route: the qualified XSUAA scope
+      # a token must carry, for example go-btp-mwe!t1234.User. Empty (the
+      # default) switches the check off: every valid token of the bound
+      # XSUAA instance then reaches the routes. README §"Guard routes with
+      # scopes".
+      XSUAA_REQUIRED_SCOPE: ((xsuaa-required-scope))
     services:
       - go-xsuaa
       - go-dest

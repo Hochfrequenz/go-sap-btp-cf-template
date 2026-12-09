@@ -86,3 +86,19 @@ func Test_serviceOptions_AppliesTheClientOnlyWhenSet(t *testing.T) {
 	_, err = btpingo.NewService(envStub, without...)
 	then.AssertThat(t, err, is.Nil())
 }
+
+func Test_LoadConfig_RequiredScopeIsOptionalAndOneToken(t *testing.T) {
+	cfg, err := LoadConfig(env(map[string]string{"SAP_DESTINATION": "SYS1"}))
+	then.AssertThat(t, err, is.Nil())
+	then.AssertThat(t, cfg.RequiredScope, is.EqualTo(""))
+
+	cfg, err = LoadConfig(env(map[string]string{"SAP_DESTINATION": "SYS1", "XSUAA_REQUIRED_SCOPE": "app!t1.User"}))
+	then.AssertThat(t, err, is.Nil())
+	then.AssertThat(t, cfg.RequiredScope, is.EqualTo("app!t1.User"))
+
+	for _, bad := range []string{" app!t1.User", "app!t1.User\n", "app !t1.User", "a\tb"} {
+		_, err = LoadConfig(env(map[string]string{"SAP_DESTINATION": "SYS1", "XSUAA_REQUIRED_SCOPE": bad}))
+		then.AssertThat(t, err, is.Not(is.Nil()))
+		then.AssertThat(t, strings.Contains(err.Error(), "XSUAA_REQUIRED_SCOPE"), is.True())
+	}
+}

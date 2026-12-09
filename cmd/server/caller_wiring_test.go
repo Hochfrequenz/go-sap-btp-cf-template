@@ -34,7 +34,7 @@ func authWithClaims(claims jwt.MapClaims) gin.HandlerFunc {
 func Test_CallerContext_ClaimsReachAHumaHandler(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	claims := jwt.MapClaims{"user_name": "bob@example", "scope": []any{"app!t1.User"}, "cid": "client-7"}
-	r := buildRouter(authWithClaims(claims), fakeRouteCaller{}, fakeRouteMutator{}, testDestination, stubReady{}, logger)
+	r := buildRouter(authWithClaims(claims), "", fakeRouteCaller{}, fakeRouteMutator{}, testDestination, stubReady{}, logger)
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/me", nil))
@@ -52,7 +52,7 @@ func Test_CallerContext_ClaimsReachAHumaHandler(t *testing.T) {
 // null, as before the migration, never a panic.
 func Test_CallerContext_NoClaimsMeansNull(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	r := buildRouter(func(c *gin.Context) { c.Next() }, fakeRouteCaller{}, fakeRouteMutator{}, testDestination, stubReady{}, logger)
+	r := buildRouter(func(c *gin.Context) { c.Next() }, "", fakeRouteCaller{}, fakeRouteMutator{}, testDestination, stubReady{}, logger)
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/me", nil))
