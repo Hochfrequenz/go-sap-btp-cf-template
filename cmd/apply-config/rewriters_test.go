@@ -496,3 +496,18 @@ func Test_transformSmokeBtpPy_MissingLine(t *testing.T) {
 	_, err := transformSmokeBtpPy([]byte("APP = 'x'\n"), testConfig())
 	then.AssertThat(t, err, is.Not(is.Nil()))
 }
+
+// Test_transformDeployYml_LeavesAJobLevelEnvAlone pins a real regression
+// from the deploy matrix: deploy.yml has BACKEND_HOST in the workflow env
+// AND, deeper, in the deploy job's env as a matrix expression. Only the
+// workflow-level one belongs to apply-config; rewriting the job-level one
+// made every leg of a fork's matrix push the same app.
+func Test_transformDeployYml_LeavesAJobLevelEnvAlone(t *testing.T) {
+	in := "env:\n  CF_API: x\n  CF_ORG: x\n  CF_SPACE: x\n  BACKEND_HOST: old-app\n  DOMAIN: x\n" +
+		"jobs:\n  deploy:\n    env:\n      BACKEND_HOST: ${{ matrix.deployment.backend_host }}\n"
+	out, err := transformDeployYml([]byte(in), testConfig())
+	then.AssertThat(t, err, is.Nil())
+	got := string(out)
+	then.AssertThat(t, strings.Contains(got, "\n  BACKEND_HOST: acme-app\n"), is.True())
+	then.AssertThat(t, strings.Contains(got, "      BACKEND_HOST: ${{ matrix.deployment.backend_host }}\n"), is.True())
+}

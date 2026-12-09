@@ -46,7 +46,8 @@ done < <(jq -r '
   def keys_ok: (keys | sort) == (["backend_host","name","sap_client","sap_destination","xsuaa_required_scope"]);
   .[] | . as $l
   | (if (keys_ok | not) then "leg \(.name // "?"): keys must be exactly name, backend_host, sap_destination, sap_client, xsuaa_required_scope" else empty end),
-    (if ([.[]] | all(type == "string") | not) then "leg \(.name // "?"): every value must be a string" else empty end)
+    (if ([.[]] | all(type == "string") | not) then "leg \(.name // "?"): every value must be a string" else empty end),
+    (if ([.[] | strings | select(test("[[:cntrl:]]"))] | length > 0) then "leg \(.name // "?"): values must not contain control characters (newline, tab, ...)" else empty end)
 ' <<<"$legs")
 if [ "${#errors[@]}" -gt 0 ]; then
   printf '::error::%s\n' "${errors[@]}"
@@ -84,7 +85,7 @@ dup() { # dup <label> <jq expression yielding one value per leg>
 }
 dup "leg name" ".name"
 dup "app name (backend_host)" ".backend_host"
-dup "SAP destination" ".sap_destination"
+dup "SAP destination (compared case-insensitively)" ".sap_destination | ascii_downcase"
 overlap=$(jq -r '[.[].backend_host] as $h | [.[].backend_host + "-web"] as $w | [$h[] | select(. as $x | $w | index($x))] | unique | .[]' <<<"$legs")
 while IFS= read -r v; do
   if [ -n "$v" ]; then err "app name '$v' is also the approuter name (<backend_host>-web) of another leg"; fi

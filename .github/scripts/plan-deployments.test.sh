@@ -43,6 +43,12 @@ expect fail "empty destination" "[$(leg prod app-b '' 100 '')]" "sap_destination
 expect fail "destination with a quote" "[$(leg prod app-b 'DE"ST' 100 '')]" "sap_destination"
 expect fail "scope with whitespace" "[$(leg prod app-b DEST_B 100 'a b')]" "xsuaa_required_scope"
 expect fail "invalid host name" "[$(leg prod 'App_B' DEST_B 100 '')]" "not a valid CF host name"
+expect fail "destination equal up to case" "[$(leg prod app-b dest_a 100 '')]" "share the same SAP destination"
+expect fail "trailing newline in the host" "[$(leg prod $'app-b\n' DEST_B 100 '')]" "control characters"
+expect fail "trailing newline in the client" "[$(leg prod app-b DEST_B $'100\n' '')]" "control characters"
+expect fail "null value" '[{"name":"prod","backend_host":"app-b","sap_destination":null,"sap_client":"","xsuaa_required_scope":""}]' "must be a string"
+expect fail "number value" '[{"name":"prod","backend_host":"app-b","sap_destination":"D","sap_client":100,"xsuaa_required_scope":""}]' "must be a string"
+expect fail "an extra leg that is the default's approuter" "[$(leg prod app-a-web DEST_B 100 '')]" "approuter"
 expect fail "unknown key" '[{"name":"prod","backend_host":"app-b","sap_destination":"D","sap_client":"","xsuaa_required_scope":"","extra":"x"}]' "keys must be exactly"
 expect fail "not an array" '{"name":"prod"}' "JSON array"
 

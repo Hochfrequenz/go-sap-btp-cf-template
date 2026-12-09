@@ -80,7 +80,7 @@ jobs:
   # Plan: which deployments does this release push? The default leg is the
   # env block above (this repo's own deployment, unchanged); a fork or a
   # multi-system setup adds legs through the repository variable
-  # EXTRA_DEPLOYMENTS (README §"One binary, several SAP systems"). The
+  # EXTRA_DEPLOYMENTS (README §"Continuous deployment"). The
   # script validates every leg and ACROSS legs (distinct app names, distinct
   # destinations, shapes) and fails here, before any `cf auth`.
   plan:

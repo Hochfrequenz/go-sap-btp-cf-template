@@ -370,9 +370,15 @@ func transformDeployYml(old []byte, cfg *Config) ([]byte, error) {
 		// `.*$` on a CRLF file consumes the CR and the replacement
 		// silently strips line endings. `[^\r\n]*` stops at either line
 		// terminator without consuming it.
-		re := regexp.MustCompile(`(?m)^(\s+` + regexp.QuoteMeta(s.key) + `):\s[^\r\n]*`)
+		//
+		// Anchored to exactly two spaces of indentation, the keys of the
+		// workflow's top-level `env:` block. A job-level `env:` (indented
+		// deeper) may carry the same key with a matrix expression, as
+		// deploy.yml's deploy job does for BACKEND_HOST; rewriting that one
+		// too would make every deployment leg push the same app.
+		re := regexp.MustCompile(`(?m)^( {2}` + regexp.QuoteMeta(s.key) + `):[ \t][^\r\n]*`)
 		if !re.Match(result) {
-			return nil, fmt.Errorf("deploy.yml: no `%s:` line found (expected in the workflow's top-level `env:` block)", s.key)
+			return nil, fmt.Errorf("deploy.yml: no `%s:` line found (expected in the workflow's top-level `env:` block, indented two spaces)", s.key)
 		}
 		result = re.ReplaceAll(result, []byte("${1}: "+s.newValue))
 	}
