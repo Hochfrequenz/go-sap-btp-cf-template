@@ -88,7 +88,10 @@ Budget about **3.5× the payload per in-flight buffered request**, not 1×: the 
 structs, and for a reshaping handler the re-encoded output. Measured with go1.27: a 20 MB JSON
 time-series array reached 47–64 MiB of peak heap for `ReadAll` + `Unmarshal` (+ `Marshal`). Keep
 `GOMEMLIMIT` sized for the process's idle heap plus `(max concurrent requests on the route) × 3.5 ×
-(raised payload limit)`, and keep `memory:` about 25% above it.
+(raised payload limit)`, and keep `memory:` about 25% above it. **That formula only holds if the
+maximum is enforced**: nothing in this template bounds it (`http.Server` has no in-flight limit and
+`btpingo.Service` has no concurrency option), so a fork that raises the cap must also add the bound
+described in ["Bound the concurrency"](#bound-the-concurrency).
 Streaming keeps a single request's incremental memory use close to `io.Copy`'s buffer size (32 KiB
 per copy by default, plus the per-response compressor state; gzhttp's zstd encoder uses a 128 KiB
 window) regardless of the total response size, which is what makes it the correct choice once
@@ -173,6 +176,126 @@ fits under the size cap and the on-prem timeout.
 Raise `memory:` and `GOMEMLIMIT` together, as already covered in [the "Body-size cap"
 section](../README.md#body-size-cap) — this doesn't restate the gate that enforces it. Size the
 increase for the memory math above: the worst case is concurrent large in-flight requests, not one
-request at a time, so a route that's expected to see concurrent traffic needs proportionally more
-headroom than a single-worst-case response size would suggest. How much memory and how many
+request at a time. Do not answer that with "proportionally more headroom" alone: without an
+enforced bound there is no number to be proportional to (see below). How much memory and how many
 instances a given CF org/space plan or quota actually allows — **check for your landscape**.
+
+### Bound the concurrency
+
+The memory formula has a term the template does not control: how many large requests are in flight
+at once. A client that fans out, or several clients retrying together, can run 20 requests at 32 MiB
+× 3.5 each in a container sized for four. The app is then OOM-killed, every in-flight request
+(streams included) is cut, and the SAP dialog work processes and the Cloud Connector have seen the
+same unbounded fan-out first. So put a **process-wide** limit on the memory-heavy calls and size
+`GOMEMLIMIT` from it:
+
+```text
+GOMEMLIMIT >= idle heap + limit × 3.5 × (response cap)
+```
+
+A per-request limit (`errgroup.SetLimit`) is not enough: it bounds one request's fan-out, not the
+sum across requests. The limit is per instance and deliberately process-local, because it protects
+the heap of that container; `cf scale` multiplies it.
+
+There are two ways to behave when the limit is reached. **Recommended: refuse with `429`.**
+
+**Option A, refuse with `429` and `Retry-After` (recommended).** A counting semaphore that never
+waits. A queued request keeps its parsed body and its memory while it waits, and it can outlive a
+deadline the client cannot see; a 429 hands the decision (retry, back off, give up) back to the
+client, and the behaviour is deterministic: full means refused. Do not decide on the heap size
+instead (a "refuse when the heap looks high" check): it is racy, because the next request has
+allocated before the heap looks high, and the same request then succeeds or fails depending on GC
+timing. A count is a memory bound in the unit the server controls.
+
+```go
+// onPremSlots bounds in-flight memory-heavy on-prem calls of the whole process, so
+// GOMEMLIMIT >= idle heap + cap × 3.5 × response limit.
+type slots struct {
+    max, cur atomic.Int64
+}
+
+// tryAcquire never waits.
+func (s *slots) tryAcquire() bool {
+    for {
+        cur := s.cur.Load()
+        if cur >= s.max.Load() {
+            return false
+        }
+        if s.cur.CompareAndSwap(cur, cur+1) {
+            return true
+        }
+    }
+}
+
+func (s *slots) release() { s.cur.Add(-1) }
+
+const codeTooManyRequests btpingo.ErrorCode = "too_many_requests"
+
+// in a huma handler, after every check that can refuse without calling SAP:
+if !limiter.tryAcquire() {
+    return nil, humapingo.Error(ctx, http.StatusTooManyRequests, codeTooManyRequests,
+        "this instance is serving as many large reads as it allows; retry after the Retry-After seconds").
+        WithHeader("Retry-After", "3")
+}
+defer limiter.release()
+```
+
+Where the slot is taken and released matters:
+
+- **Take it after every check that can refuse without SAP** (authentication, scope, validation,
+  allow-lists). A bad request then still gets its 4xx rather than a 429, and an unauthenticated
+  flood never holds a slot.
+- **Release it after the response is written, not when the SAP call returns.** The decoded page and
+  its re-encoded body are both alive while the response is written, which is about as large as the
+  decode peak. A `defer` in the handler releases before huma encodes the returned value; hold the
+  slot in a huma operation middleware (`huma.Operation.Middlewares`) that defers the release around
+  `next(ctx)`, so binding, handler and response write are covered, a panic or a vanished client
+  still releases, and a slot count that goes negative is a bug worth a `panic`.
+- **Do not limit health, readiness or capability routes.** A busy instance must never be restarted
+  by its own health check.
+- Pick a `Retry-After` from how long a full page takes, not a round number. Document the `429` and
+  the header in the OpenAPI response list so clients can see it.
+
+**Option B, queue on the context.** A buffered channel used as a semaphore, acquired with the
+request context so a waiting request still honours cancellation:
+
+```go
+var onPremSlots = make(chan struct{}, 16)
+
+func acquire(ctx context.Context) (release func(), err error) {
+    select {
+    case onPremSlots <- struct{}{}:
+        return func() { <-onPremSlots }, nil
+    case <-ctx.Done():
+        return nil, ctx.Err()
+    }
+}
+```
+
+This smooths short bursts at the cost of holding every waiter's request state, goroutine and the
+client's patience. Use it only where callers cannot retry (for example a fixed integration that
+treats a 429 as fatal) and size the wait with a short per-route deadline, not the 600 s on-prem
+timeout. Either option needs a test that starts `n+1` concurrent calls against a blocking fake
+`OnPremCaller` and asserts that at most `n` are in flight; option B also that a cancelled waiter
+returns `context.Canceled` without a slot, option A that the `n+1`-th gets the 429 immediately.
+
+**Size the limit from a measured peak, not from `cf app`.** One downstream product measured about
+19.6 MiB in flight for a full page with a runtime-instrumented unit test; for a page of a wide
+table at the 10 MiB response cap it uses 25 MiB as a planning figure (reasoned, not measured). With
+a limit of 3 that is 3 × 25 MiB against `GOMEMLIMIT=100MiB` in a 128M container. A live load test
+of a wide page was still outstanding there, so treat such a default as a hypothesis. `cf app`
+samples memory every few tens of seconds and misses a peak that lasts seconds: a reading smaller
+than the body just served proves the sample missed it. Memory also need not be the first limit: the
+same product measured on 2026-09-18 that one 128M instance serving cached 83 KB responses (no SAP
+call) plateaued at about 145 rps with memory at about 11M, so the CF CPU share was the limit and
+raising `memory:` would have bought nothing.
+
+**Write the arithmetic next to `memory:` in `manifest.yml`**: the largest legitimate page, the
+chosen response cap and headroom factor, the concurrency limit and the resulting bound. Choose the
+cap from the largest legitimate page with a few times headroom, not from "large enough to never
+trip", and pair it with [paging](#paging).
+
+**SAP work processes.** Every on-prem call holds a dialog work process, from the same pool as
+interactive users, for its whole runtime, and an abandoned call keeps running, so scaling out
+multiplies SAP load. A rule of thumb from a downstream product (reasoned, not measured):
+`instances × process-wide limit ≤ ½ of the free dialog work processes`.
