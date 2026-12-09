@@ -1213,6 +1213,25 @@ That is the only trigger: the workflow has no `workflow_dispatch`, because a man
 
 A fork that is a public module can warm `proxy.golang.org` after a release with `GOPROXY=proxy.golang.org go list -m <module>@<tag>`; a private fork can't (the proxy cannot fetch it).
 
+### Release assets: `cf push` without a Go toolchain
+
+`.github/workflows/release-assets.yml` fires on every published release (next to `deploy.yml`) and attaches five files to it: `server` (the static linux/amd64 binary, built by the same `.github/scripts/build-binary.sh` that `deploy.yml` runs), the tag's `manifest.yml`, `xs-security.json` and `vars.example.yml`, and `SHA256SUMS` over those four. Whoever deploys needs `cf`, `gh` or a browser, and nothing else: no Go, no checkout, no fork of this pipeline.
+
+```sh
+gh release download vX.Y.Z --repo <owner>/<repo>      # the five files
+sha256sum -c SHA256SUMS                               # integrity check, see below
+mkdir bin && mv server bin/server && chmod +x bin/server
+cp vars.example.yml vars.yml                          # edit: backend-host, domain, sap-destination, sap-client, xsuaa-required-scope
+cf create-service xsuaa application go-xsuaa -c xs-security.json   # first deploy only
+cf push <backend-host> -f manifest.yml --vars-file vars.yml
+```
+
+`cf push <backend-host>` pushes the backend only; the approuter app in the same manifest lives in the repository's `web/` directory, which is not part of the assets (see ["Do you need the approuter?"](#do-you-need-the-approuter)). The manifest's `path: .` then means the directory the files were downloaded into.
+
+**`SHA256SUMS` detects corruption, not tampering.** It is a file in the same release as the files it covers: whoever can replace `server` can replace the checksum file too. It is an integrity check for a download, not a signature.
+
+What is tested: `template-guards.yml` builds the binary and assembles the five assets on every pull request (the scripts), and `deploy.yml` and the assets workflow share one build recipe. Not tested before the first release that carries it: the upload step itself (`gh release upload` with the workflow token), and a `cf push` from the downloaded files without a checkout.
+
 ### Required repository secrets
 
 | Secret        | What it is                                                                                           |
