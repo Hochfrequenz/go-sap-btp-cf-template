@@ -96,6 +96,10 @@ jobs:
           grep -q -- '- smoke-cc'    manifest.yml
           # xs-security.json must carry the new xsappname.
           grep -q '"xsappname": "smoke-test-app"' xs-security.json
+          # deploy.yml: the workflow-level BACKEND_HOST is rewritten, the deploy
+          # job's matrix expression must survive (else every leg pushes one app).
+          grep -q '^  BACKEND_HOST: smoke-test-app$' .github/workflows/deploy.yml
+          grep -q 'BACKEND_HOST: \${{ matrix.deployment.backend_host }}' .github/workflows/deploy.yml
           # scripts/smoke-btp.py must default to the new app name.
           grep -q '^DEFAULT_APP = "smoke-test-app"$' scripts/smoke-btp.py
           # cmd/server/main.go must carry the rewritten OpenAPI title.
