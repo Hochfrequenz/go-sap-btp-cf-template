@@ -781,7 +781,7 @@ Before any `cf push` there are **three things a human has to do** in addition to
 A SAP Cloud Connector must be installed on the on-prem network, paired with your BTP subaccount, and must expose the internal SAP virtual host/port you want to reach. See [Install the Cloud Connector](https://help.sap.com/docs/connectivity/sap-btp-connectivity-cf/installation) and [Configure Access Control](https://help.sap.com/docs/connectivity/sap-btp-connectivity-cf/configure-access-control-http).
 Without this, the three-leg dance succeeds up to the final hop and then times out against a host that cannot be reached.
 
-If your subaccount has more than one Cloud Connector, note each one's **Location ID** — you will set it on the Destination below as `CloudConnectorLocationId`.
+Note the **Location ID** the connector you will use was registered with (Cloud Connector UI, subaccount connection). The rule for the Destination's `CloudConnectorLocationId` depends on that one connector, not on how many connectors the subaccount has: set it to exactly that value if it is non-empty, leave it out if it is empty (the default). See section 5c.
 
 #### 2. Three service instances
 
@@ -854,22 +854,31 @@ Two conventions to keep in mind while reading this section:
    If you're within 2 of the quota, either free slots by removing a stopped app with its routes (`cf delete <app-name> -r -f` — note that `-r` can free _more_ slots than `cf routes` in the current space suggested, because orphan routes from other spaces travel with the app), or ask a global-account admin to raise the quota.
    Symptom when ignored: `Routes quota exceeded for organization '<org>'`, raised before staging begins.
 
-2. **You MUST cross-compile `./bin/server` before `cf push`.**
+2. **Check that the host is free.**
+   `backend-host` (`go-btp-mwe` in `vars.example.yml`) is a route on your CF domain. If another app in the same space already uses that host, `cf push` does not fail: it maps the existing route to the new app as well, and the Gorouter load-balances requests between two different apps. Half of the requests then reach the wrong service, with no error at push time. (If the route belongs to another space, `cf push` fails instead, which is the harmless case.)
+
+   ```sh
+   cf curl "/v3/routes?hosts=<backend-host>"   # expect "total_results": 0, or only routes of this app
+   ```
+
+   If the host is mapped to another app, pick another `backend-host` in `vars.yml`; never push onto someone else's route. Run the same check for the approuter's host.
+
+3. **You MUST cross-compile `./bin/server` before `cf push`.**
    The default buildpack here is `binary_buildpack` (see section 3 above for why), which expects the binary to exist in the pushed bundle.
    `make build-linux` (POSIX) or `scripts\build.ps1` (Windows PowerShell) produces it.
    A fresh clone without a build-step produces a stager error like `/home/vcap/app/bin/server: not found`.
    The CD workflow in `.github/workflows/deploy.yml` already does this; manual pushes need to remember the step.
 
-3. **The cockpit steps in section 5b + 5c below require subaccount admin rights.**
+4. **The cockpit steps in section 5b + 5c below require subaccount admin rights.**
    Creating a Role Collection and creating a Destination are both blocked for a plain Space Developer.
    A `cf push` will succeed and then stall on permissions when you try to click through the cockpit.
    Check with whoever administers your subaccount before starting.
 
-4. **The cockpit URL pattern you may remember has changed in some regions.**
+5. **The cockpit URL pattern you may remember has changed in some regions.**
    The historical `https://cockpit.<region>.hana.ondemand.com/` pattern has been replaced — e.g. EMEA is now at `https://emea.cockpit.btp.cloud.sap/cockpit`.
    The stable portable entry is `https://account.hana.ondemand.com/`, which redirects to whichever regional cockpit your user belongs to.
 
-5. **Windows-only: winget quirks for the CF CLI (skip if not on Windows).**
+6. **Windows-only: winget quirks for the CF CLI (skip if not on Windows).**
    The correct winget package ID is `CloudFoundry.CLI.v8` (or `.v7` for the previous major).
    `CloudFoundry.CloudFoundryCLI` — a plausible-looking ID — does **not** exist and `winget install` will refuse it.
    After `winget install`, close and reopen your terminal before running `cf`; already-open shells keep their old `PATH` and will report `cf: command not found` even though the binary is installed.
@@ -959,11 +968,17 @@ BTP cockpit → subaccount → Connectivity → **Destinations** → New Destina
 | ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Name**                             | `HfSap` (the destination name your handlers hard-code — e.g. `adtdiscovery` and `adtcheckrun` reference `HF_S4` — plus anything a fork adds) |
 | **Type**                             | `HTTP`                                                                                                                                       |
-| **URL**                              | virtual host as exposed by the Cloud Connector (e.g. `http://hfsap.cc:8000`)                                                                 |
+| **URL**                              | `http://<virtual-host>:<virtual-port>`, no path (e.g. `http://hfsap.cc:8000`); keep `http://`, see below                                     |
 | **Proxy Type**                       | `OnPremise`                                                                                                                                  |
 | **Authentication**                   | `BasicAuthentication` (or `NoAuthentication` for a smoke-test endpoint)                                                                      |
 | **User / Password**                  | the SAP account on the on-prem system                                                                                                        |
-| **Additional Properties** (optional) | `CloudConnectorLocationId` = `<your location ID>` if you have multiple CCs                                                                   |
+| **Additional Properties** (optional) | `CloudConnectorLocationId` = the target connector's location ID, only if it has a non-empty one; see below                                   |
+
+**Keep `http://` in the URL**, even if the Cloud Connector talks HTTPS to the backend. TLS of that last hop is the **Protocol** of the system mapping in the Cloud Connector, not of this URL. Observed downstream: an `https://` URL made the call fail with a TLS or proxy error that did not point at the URL. The exact mechanism (presumably a CONNECT tunnel through the Connectivity proxy) was not confirmed, so treat the rule, not the explanation, as the finding.
+
+**`CloudConnectorLocationId`** depends on the **target** connector, not on how many connectors the subaccount has: set it only if that connector was registered with a non-empty location ID, to exactly that value, and leave it out for a connector with the default (empty) location ID, even if other connectors exist. A wrong value fails with `unknown location` (see `btpingo`'s `service.go`).
+
+**Check Connection** in the cockpit may fail although the destination is correct: downstream it probed `/`, and the Cloud Connector resource exposed only the service's sub-path. Use the smoke test in section 6 instead.
 
 Once this exists (and a handler that references it by name is wired in `buildRouter` — `adtdiscovery` / `adtcheckrun` reference `HF_S4`), calls through that handler will work. Until the destination exists, the handler returns a typed `upstream_unreachable` 502 envelope.
 
@@ -1048,13 +1063,27 @@ Why `/sap/bc/adt/discovery` as the probe: it's a standard ABAP Development Tools
 </details>
 
 <details>
-<summary>Failure-mode ladder — what each error code usually means, in order of "more annoying to diagnose"</summary>
+<summary>Troubleshooting: symptom, likely cause, check (and the failure-mode ladder in order of "more annoying to diagnose")</summary>
 
-- `404` from the approuter: the backend isn't bound to the destination `GoBackend` that `web/xs-app.json` references, or the backend crashed. `cf logs <backend-host> --recent`.
-- `401 invalid audience` or `... invalid issuer`: section 7. The JWT middleware expects a token shape XSUAA does not emit. Fix is in `btpingo`'s `auth.go`.
-- `502` from the Go backend: the destination lookup succeeded but the on-premise call failed. Most common causes: the destination's virtual host is not exposed by the Cloud Connector, or the Cloud Connector is red.
-- `403` with an SAP-branded body: the destination's stored user authenticated successfully but does not have authorization for the path you chose. Switch the path, not the destination.
-- `502` with `on-premise system returned HTTP 401`, then `503` `sap_logon_rejected` on every further call: SAP rejected the destination user's logon (wrong password, locked user, user missing in the client) and the logon breaker stopped further calls before SAP locks the user. Fix the destination, check the user in SU01, then restart the app if the breaker latched. See [the logon breaker](#protect-the-sap-technical-user-the-logon-breaker).
+Every non-2xx answer from SAP surfaces as `502` in the Go backend (`btpingo.OnPremNon2xxDetail`); the app log line carries the SAP status and is what tells the causes apart. The ICF rows below were **measured** on 2026-12-07 with raw HTTP Basic calls to an ICF node, **without** the Cloud Connector, with throwaway users on SAP_BASIS 750 and 816. Through the Cloud Connector the challenge header may be stripped or the connector may answer itself; that path was not measured. The other rows are reasoned from docs and source.
+
+| Symptom                                                          | Likely cause                                                                                                                                                                                                            | Check / fix                                                                                                                                                                                     |
+| ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `502`, log `status=401` from SAP                                 | wrong password, **locked user** or unknown client (measured: all three answer 401 with the same HTML page and `WWW-Authenticate: Basic`; a lock is **not** a 403)                                                       | **Fix before retrying**: SAP locks the user after `login/fails_to_user_lock` failed logons (documented default 5; check RZ11). Re-enter the password, check the user (SU01) in the right client |
+| `502`, log `status=403`, SAP-branded body                        | ICF node **inactive** (measured: an inactive node answers 403; a missing node is 404)                                                                                                                                   | SICF: activate the node. An abapGit re-pull does not reactivate it (reading the abapGit and ICF source, not measured)                                                                           |
+| `502`, log `status=403`, Cloud Connector body                    | the Cloud Connector resource does not allow the method or path                                                                                                                                                          | Cloud Connector access control: path with sub-paths, required methods                                                                                                                           |
+| `502`, log `status=500`, HTML page "no ICF authorization"        | the user lacks `S_ICF` authorization for a node that has an `S_ICF` value (measured: 500, **not** 403). A 500 with an HTML body is therefore not always a short dump                                                    | SU53 / authorization trace for `S_ICF`; ST22 only if the page is a dump                                                                                                                         |
+| `502`, log `status=404`, HTML or empty body                      | ICF node missing, or Cloud Connector resource path wrong                                                                                                                                                                | SICF; resource path with leading and trailing `/`                                                                                                                                               |
+| `502`, then `503` `sap_logon_rejected` on every further call     | SAP rejected the logon (401) and the logon breaker stopped further calls before SAP locks the user                                                                                                                      | fix the destination user, restart the app if the breaker latched; see [the logon breaker](#protect-the-sap-technical-user-the-logon-breaker)                                                    |
+| `200` with data that looks wrong, no error                       | the destination has no `sap-client` and ICF used the system's default client (a 401 if the user does not exist there, a 200 with the wrong client's data if it does; three destinations checked on 2026-09-17 had none) | set the client explicitly, see [Pin the SAP client](#pin-the-sap-client-withsapclient)                                                                                                          |
+| `502`, log says destination not found                            | name differs from the constant in the handler (case-sensitive), or the destination lives in another subaccount                                                                                                          | compare the names exactly                                                                                                                                                                       |
+| `502`, log mentions the Connectivity proxy or `unknown location` | connector not connected, mapping disabled, wrong virtual host or port, or a wrong `CloudConnectorLocationId`                                                                                                            | Cloud Connector UI: **Check availability**; the location ID rule in 5c                                                                                                                          |
+| `502` or timeout, log mentions TLS or CONNECT                    | destination URL uses `https://` (observed downstream, mechanism not confirmed)                                                                                                                                          | keep `http://`, see 5c                                                                                                                                                                          |
+| `401` from the Go backend                                        | token missing, expired, or from another XSUAA instance                                                                                                                                                                  | fetch a new token                                                                                                                                                                               |
+| `404` from the approuter                                         | the backend isn't bound to the destination `GoBackend` that `web/xs-app.json` references, or the backend crashed                                                                                                        | `cf logs <backend-host> --recent`                                                                                                                                                               |
+| `401 invalid audience` or `... invalid issuer`                   | section 7: the JWT middleware expects a token shape XSUAA does not emit                                                                                                                                                 | the fix is in `btpingo`'s `auth.go`                                                                                                                                                             |
+| `cf push` fails before staging                                   | org route quota, or the host is owned by another space                                                                                                                                                                  | pre-flight items 1 and 2                                                                                                                                                                        |
+| `502` and nothing else is clear                                  | the destination lookup succeeded but the on-premise call failed: the virtual host is not exposed by the Cloud Connector, or the Cloud Connector is red                                                                  | read the app log line first, then the rows above                                                                                                                                                |
 
 </details>
 
