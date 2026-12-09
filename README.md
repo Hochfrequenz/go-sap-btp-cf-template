@@ -1229,9 +1229,9 @@ The workflow has `concurrency: {group: deploy, cancel-in-progress: false}`, so a
 
 ### Adapting the CI gates
 
-Two gates are deliberately strict, and they stay that way: the **90 % coverage gate** (`.github/workflows/coverage.yml`) and golangci-lint's default **`unused`** linter. Both pass on the untouched template. They are likeliest to fire on the first feature PR after `apply-config` and after you replace the demo handlers. Do not lower the threshold or delete a gate; make a deliberate, narrow exception instead. **Every exception needs a reason and a follow-up issue** that removes it (write the issue's `owner/repo#N` next to the exception).
+Two gates are deliberately strict, and they stay that way: the **90 % coverage gate** (`.github/workflows/coverage.yml`) and golangci-lint's default **`unused`** linter. Both pass on the untouched template (CI is green on `main`). Expect them to fire on the first feature PR after you replace the demo handlers (reasoned, not measured). Do not lower the threshold or delete a gate; make a deliberate, narrow exception instead. **Every exception needs a reason and a follow-up issue** that removes it (write the issue's `owner/repo#N` next to the exception).
 
-**Coverage.** The gate measures the whole `go test ./...` profile and excludes only `**/cmd/**` (the composition root). `examples/` counts toward it until you delete it, so removing well-tested demo code while the replacement is still thin lowers the percentage. Typical causes are test-support packages (fakes, fixtures) that no test exercises, and stacked PRs where the code that uses a new package only arrives in the next PR. The `exclude:` input takes globs separated by a space ([`very_good_coverage`](https://github.com/VeryGoodOpenSource/very_good_coverage) matches them against the file paths in the lcov report; checked once with `minimatch` for the two patterns below):
+**Coverage.** The gate measures the whole `go test ./...` profile and excludes only `**/cmd/**` (the composition root `cmd/server`, and `cmd/apply-config` too). `examples/` counts toward it until you delete it, so removing well-tested demo code while the replacement is still thin lowers the percentage. Typical causes (reasoned) are test-support packages (fakes, fixtures) that no test exercises, and stacked PRs where the code that uses a new package only arrives in the next PR. The `exclude:` input takes globs separated by a space ([`very_good_coverage`](https://github.com/VeryGoodOpenSource/very_good_coverage) matches them against the file paths in the lcov report; checked once with `minimatch`: both patterns below match module-prefixed and relative paths):
 
 ```yaml
 # coverage.yml, "Enforce Min Coverage"
@@ -1249,7 +1249,7 @@ Exclude only code that is test support, never production code to get over the li
 func pageCursor(last string) string { return last }
 ```
 
-This was run once with golangci-lint 2.x on 2026-12-09: the annotated function passed, and an identical unannotated one was reported as `unused`. A bare `//nolint:unused` without a reason, or a file-wide or package-wide exception, is not the pattern.
+This was run once with golangci-lint 2.13.2 on 2026-12-09 (CI pins another 2.x version): the annotated function passed, and an identical unannotated one was reported as `unused`. A bare `//nolint:unused` without a reason, or a file-wide or package-wide exception, is not the pattern.
 
 ## Local development
 
