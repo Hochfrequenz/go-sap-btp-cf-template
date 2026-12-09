@@ -41,6 +41,20 @@ app:
 
 # CF service instance names the backend binds to. Leave any field blank
 # to derive it as `<app.name>-xsuaa` / `-dest` / `-cc`.
+#
+# The literals below are the instance names of THIS template's own
+# deployment (app go-btp-mwe, space dev). A fork must not keep `xsuaa`:
+# set its own name, or blank it to get `<app.name>-xsuaa`. Scopes are
+# namespaced by xsappname, so two apps bound to one XSUAA instance share
+# one OAuth client and one scope namespace (reasoned, not measured;
+# Hochfrequenz/go-sap-btp-cf-template#126). `destination` and
+# `connectivity` carry no app-specific configuration (one downstream
+# service shares them; not measured here) and may be shared between
+# apps in a space (saves service-instance quota).
+#
+# An existing XSUAA instance keeps the xsappname it was created with:
+# apply-config rewrites xs-security.json, not the instance. After a
+# rename, create a NEW instance (README "manual fork chores").
 services:
   xsuaa:        go-xsuaa
   destination:  go-dest
